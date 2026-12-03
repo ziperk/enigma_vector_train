@@ -1,0 +1,9 @@
+id,intent_id,decision
+m022,0,handoff
+m041,10,self
+m044,8,self
+m046,2,self
+m051,1,self
+m086,4,handoff
+m099,4,self
+m119,0,clarify
