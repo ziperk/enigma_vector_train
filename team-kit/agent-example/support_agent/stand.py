@@ -25,6 +25,21 @@ KB_SEARCH_TIMEOUT = 5.0
 logger = logging.getLogger("uvicorn.error")
 
 
+async def transfer_to_operator(payload: dict, authorization: str) -> tuple[int, dict]:
+    try:
+        async with httpx.AsyncClient(timeout=5) as client:
+            response = await asyncio.wait_for(
+                client.post(f"{STAND_URL}/handoff", headers={"Authorization": authorization}, json=payload),
+                timeout=5,
+            )
+        data = response.json()
+    except (TimeoutError, httpx.HTTPError, httpx.InvalidURL, ValueError):
+        return 502, {"message": "Стенд не подтвердил передачу обращения."}
+    if response.is_redirect or not isinstance(data, dict) or (response.is_success and not data.get("ticket_id")):
+        return 502, {"message": "Стенд не подтвердил передачу обращения."}
+    return response.status_code, data
+
+
 def lookup_status(intent: int) -> str:
     return "Ищу в базе знаний…" if intent in KB_TOPICS else PROFILE_INTENTS[intent]
 

@@ -80,6 +80,39 @@ test('a reply arriving on another screen is restored and sent as dialogue histor
   }));
 });
 
+test('private text is removed before sending and from saved chat history', async () => {
+  const raw = 'Баланс +7 (900) 000-00-02, код 654321, test@example.org, test-token';
+  const cleaned = 'Баланс [номер скрыт], код [скрыто], [скрыто], [скрыто]';
+  runAgent.mockReturnValueOnce([{
+    type: 'card', title: 'Профиль', rows: [{ label: 'Почта', value: 'test@example.org' }],
+    buttons: [{ kind: 'handoff', label: 'Позвать оператора', question: raw }],
+  }]);
+  const input = document.querySelector('.inputbar input');
+  const typeAndSend = async (value) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click('Отправить');
+  };
+  await typeAndSend(raw);
+  expect(runAgent).toHaveBeenLastCalledWith(expect.objectContaining({ message: cleaned }));
+
+  const saved = JSON.parse(sessionStorage.getItem('motiv_chat_history')).messages;
+  expect(saved[0].text).toBe(cleaned);
+  expect(saved[1].card.rows[0].value).toBe('[скрыто]');
+  expect(saved[1].buttons[0].question).toBe(cleaned);
+
+  runAgent.mockReturnValueOnce([]);
+  await typeAndSend('А сейчас?');
+  expect(runAgent).toHaveBeenLastCalledWith(expect.objectContaining({
+    history: [
+      { role: 'user', content: cleaned },
+      { role: 'assistant', content: 'Профиль\nПочта: [скрыто]' },
+    ],
+  }));
+});
+
 test('a clarification survives reload and each subsequent assistant turn carries its own topic', async () => {
   const pending = { active_intent: 3, pending_question: 'Интернет не работает везде или в одном месте?' };
   const balance = { active_intent: 15 };
@@ -163,6 +196,39 @@ test('transport limit keeps complete recent exchanges, even with many replies pe
   const latest = { role: 'user', text: 'Есть новости?' };
   expect(buildRequestHistory([...messages, latest, { role: 'assistant', error: true, text: 'Ошибка соединения' }]))
     .toEqual([{ role: 'user', content: latest.text }]);
+});
+
+test.each([
+  ['a button with an intent', { kind: 'handoff', label: 'Позвать оператора', intent: 3 }, { intent: '3' }],
+  ['a button without an intent', { kind: 'handoff', label: 'Позвать оператора' }, { intent: '0' }],
+  ['an automatic handoff', { type: 'handoff', intent: 0 }, { intent: '0' }],
+])('submits a valid payload for %s and shows the ticket', async (name, action, expectedIntent) => {
+  const summary = 'Абоненту нужна помощь.';
+  global.fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ ticket_id: 'ticket-42' }) });
+  const event = { ...action, summary };
+  runAgent.mockReturnValueOnce(event.type === 'handoff' ? [event] : [
+    { type: 'message', text: 'Могу передать вопрос.', buttons: [event] },
+  ]);
+  await click(question);
+  if (event.kind === 'handoff') await click(event.label);
+
+  const [url, options] = global.fetch.mock.calls.at(-1);
+  expect(url).toMatch(/\/handoff$/);
+  expect(options.method).toBe('POST');
+  expect(JSON.parse(options.body)).toEqual({ summary, question, checked: [], ...expectedIntent });
+  expect(document.body.textContent).toContain('Оператор поддержки');
+  expect(document.body.textContent).toContain('Номер обращения: ticket-42.');
+});
+
+test('shows which field the stand rejected when transferring a chat', async () => {
+  const response = { detail: [{ loc: ['body', 'intent'], msg: 'Invalid intent', input: 'test-token' }] };
+  global.fetch.mockResolvedValueOnce({ ok: false, status: 422, json: async () => response });
+  runAgent.mockReturnValueOnce([{ type: 'handoff', intent: 0 }]);
+  await click(question);
+
+  expect(document.body.textContent).toContain('body.intent: Invalid intent');
+  expect(document.body.textContent).not.toContain('test-token');
+  expect(document.body.textContent).not.toContain('Оператор поддержки');
 });
 
 test('a delayed handoff from the previous subscriber cannot affect a new session', async () => {

@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .dialogue import conversation_window, turn_state
-from .input_guard import SubscriberMessage
+from .input_guard import HIDDEN, HIDDEN_PHONE, SubscriberMessage, redact_chat_text
 
 
 class Classification(BaseModel):
@@ -192,7 +192,6 @@ CONTEXTUAL_RESPONSE_FORMAT = (
 
 MAX_HISTORY_USER_MESSAGES = 20
 HISTORY_CONTEXT_LIMIT = 1000
-PRIVATE_TEXT = re.compile(r"(?i)bearer\s+\S+|https?://[^\s<>)]+|[\w.-]+@[\w.-]+|[a-z0-9_.=-]{24,}")
 NUMBERS = re.compile(r"\d(?:[\s().-]*\d)*")
 
 
@@ -210,9 +209,7 @@ def history_user_limit() -> int:
 
 def model_context(request: str | SubscriberMessage, history: list[dict], bearer: str | None = None) -> dict:
     def redact_private_text(value: str) -> str:
-        if bearer:
-            value = value.replace(bearer, "[скрыто]")
-        return PRIVATE_TEXT.sub("[скрыто]", value)
+        return redact_chat_text(value, bearer).replace(HIDDEN_PHONE, HIDDEN)
 
     if isinstance(request, str):
         request = SubscriberMessage.parse(request)

@@ -5,9 +5,9 @@ import re
 from .classification_prompt import Classification, last_user_message
 from .dialogue import BLOCK_DETAILS, BLOCK_OPTIONS, BLOCK_REASON, CALLS, NO_NUMBER, OPERATOR_OFFER, TOPIC_QUESTIONS
 from .events import CLARIFY, clarification, message, operator
+from .input_guard import HIDDEN_PHONE, PHONE
 
 
-PHONE = re.compile(r"(?<!\d)(?:[78][\s().-]*)?9(?:[\s().-]*\d){9}(?!\d)")
 PREVIOUS_NUMBER = re.compile(r"\b(?:этот|этого|этом|тот же|того же|по нему|на нём)\b", re.I)
 REFUND = re.compile(
     r"^(?:пожалуйста[, ]+)?(?:верните|верни|прошу вернуть|хочу вернуть|"
@@ -51,7 +51,8 @@ def offer_operator(question: str, intent: int) -> dict:
 
 
 def refers_to_phone(request: str, history: list[dict]) -> bool:
-    return bool(PHONE.search(request) or (PREVIOUS_NUMBER.search(request) and PHONE.search(last_user_message(history))))
+    previous = last_user_message(history) if PREVIOUS_NUMBER.search(request) else ""
+    return any(HIDDEN_PHONE in text or PHONE.search(text) for text in (request, previous))
 
 
 def direct_reply(route: Classification, request: str, question: str, state: dict | None = None, *,
@@ -75,7 +76,7 @@ def direct_reply(route: Classification, request: str, question: str, state: dict
         elif intent == 6 and same_topic and not pending:
             prompt = BLOCK_DETAILS
         return clarification(prompt, intent)
-    if route.topic == "unclear" or route.decision == "clarify":
+    if route.decision == "clarify" or (route.topic == "unclear" and route.decision != "handoff"):
         return CLARIFY
 
     if mentions_phone:
@@ -87,7 +88,7 @@ def direct_reply(route: Classification, request: str, question: str, state: dict
     if route.decision == "handoff":
         if intent == 6 and retiring_number:
             return operator(question, intent, "Уточните причину отказа от номера и обсудите условия обслуживания.")
-        return offer_operator(question, intent)
+        return operator(question, intent, "Абоненту нужна помощь оператора.")
 
     if intent == 0:
         return CLARIFY

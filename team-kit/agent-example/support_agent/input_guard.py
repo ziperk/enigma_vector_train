@@ -29,11 +29,28 @@ _CONTROL = re.compile(
 )
 _CLAUSES = re.compile(r"(?<=[.!?,;])\s*|[\r\n]+")
 _CONJUNCTION = re.compile(r"\s+(?:и|а|но|and|but)\s+", re.I)
+HIDDEN = "[скрыто]"
+HIDDEN_PHONE = "[номер скрыт]"
+PHONE = re.compile(r"(?<!\d)(?:(?:\+?7|8)[ ().-]*\d|9)(?:[ ().-]*\d){9}(?!\d)")
+_PRIVATE_TEXT = re.compile(
+    r"\bbearer\s+\S+|https?://[^\s<>)]+|[\w.+-]+@[\w.-]+"
+    rf"|{PHONE.pattern}|(?<!\d)(?:\d{{6}}|\d{{9,}})(?!\d)|[a-z0-9_.=~+/-]{{24,}}",
+    re.I,
+)
 
 
 def _normalize(text: str) -> str:
     return "".join(char for char in unicodedata.normalize("NFKC", text)
                    if char in "\t\r\n" or unicodedata.category(char) not in ("Cc", "Cf"))
+
+
+def redact_chat_text(text: str, bearer: str | None = None) -> str:
+    text = _normalize(text)
+    if bearer:
+        text = text.replace(_normalize(bearer), HIDDEN)
+    return _PRIVATE_TEXT.sub(
+        lambda match: HIDDEN_PHONE if PHONE.fullmatch(match[0]) else HIDDEN, text,
+    )
 
 
 def has_control_text(text: str) -> bool:

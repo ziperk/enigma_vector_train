@@ -12,7 +12,7 @@ from classifier import ClassificationUnavailable, classify, model_context
 from .classification_prompt import Classification, ContextualClassification
 from .dialogue import TOPIC_QUESTIONS
 from .events import CLARIFY, LOGIN, clarification, message
-from .input_guard import SubscriberMessage
+from .input_guard import SubscriberMessage, redact_chat_text
 from .kb_index import KnowledgeIndex
 from .routing import direct_reply, refers_to_phone, requests_number_retirement
 from .stand import lookup, lookup_status
@@ -37,8 +37,11 @@ async def handle(request: str, history: list[dict], authorization: str,
         yield LOGIN
         return
 
+    parsed = SubscriberMessage.parse(request)
+    subscriber = SubscriberMessage(redact_chat_text(parsed.text, auth[1]), parsed.filtered)
+    request = redact_chat_text(request, auth[1])
+    history = [{**turn, "content": redact_chat_text(turn["content"], auth[1])} for turn in history]
     yield {"type": "status", "label": "Определяю тему обращения…"}
-    subscriber = SubscriberMessage.parse(request)
     context = model_context(subscriber, history, auth[1])
     state = context.get("dialogue_state")
     if not subscriber.text:
@@ -61,7 +64,7 @@ async def handle(request: str, history: list[dict], authorization: str,
                 yield CLARIFY
             return
 
-        if isinstance(route, ContextualClassification) and state:
+        if isinstance(route, ContextualClassification) and state and route.decision != "handoff":
             if route.dialogue_act == "close":
                 yield {**message("Хорошо, закроем этот вопрос."),
                        "classification": Classification(topic="unclear", intent_id=0, decision="clarify").model_dump()}
