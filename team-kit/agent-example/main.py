@@ -1,0 +1,103 @@
+"""Пример бэкенда агента: показывает протокол «приложение ↔ агент ↔ стенд». Кейс НЕ решает.
+
+    POST /chat  {message, history}  Authorization: Bearer <токен абонента>  →  SSE-поток событий
+    POST /chat/proactive            (необязательно) подсказка на главном экране
+
+Замените handle() своей логикой: классификатор намерений, правила диагностики, LLM и т. д.
+Токен абонента пробрасывается на стенд как есть — агент видит только этого абонента.
+Модель — ваша: любая с OpenAI-совместимым интерфейсом (LLM_BASE_URL, LLM_API_KEY, LLM_MODEL в .env).
+"""
+import json
+import os
+
+import httpx
+from fastapi import FastAPI, Header
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+
+STAND_URL = os.getenv("STAND_URL", "http://localhost:8080").rstrip("/")
+# Модель — ваша, любая с OpenAI-совместимым интерфейсом (организаторы модель не выдают).
+# Меняется тремя переменными в .env: адрес API (…/v1), ключ и имя модели.
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "").rstrip("/")
+LLM_API_KEY = os.getenv("LLM_API_KEY", "")
+LLM_MODEL = os.getenv("LLM_MODEL", "")
+
+app = FastAPI(title="Пример агента")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+
+class ChatIn(BaseModel):
+    message: str
+    history: list[dict] = []
+
+
+def sse(ev: dict) -> str:
+    return f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+
+
+async def stand(method: str, path: str, token: str, **kw) -> dict:
+    async with httpx.AsyncClient(base_url=STAND_URL, timeout=15) as c:
+        r = await c.request(method, path, headers={"Authorization": token}, **kw)
+        r.raise_for_status()
+        return r.json()
+
+
+async def handle(msg: ChatIn, token: str):
+    """Асинхронный генератор событий. Здесь будет ваш агент."""
+    yield {"type": "status", "label": "Получаю данные абонента…"}
+    profile = await stand("GET", "/profile", token)
+    yield {"type": "status", "label": "Ищу в базе знаний…"}
+    kb = await stand("GET", "/kb/search", token, params={"q": msg.message, "limit": 1})
+    top = kb["results"][0] if kb["results"] else None
+    yield {"type": "status", "label": "Формулирую ответ…"}
+    answer = await llm([
+        {"role": "system", "content": "Ты ассистент поддержки оператора Мотив. Отвечай кратко, по-русски, "
+                                      "только по тексту статьи."},
+        {"role": "user", "content": f"Статья: {top['text'] if top else 'нет'}\n\nВопрос абонента: {msg.message}"},
+    ])
+    # ВНИМАНИЕ: модель иногда отвечает чушью (китайский текст, обрыв, зацикливание, чужие цифры…).
+    # Здесь ответ показывается как есть — проверить его и не пропустить мусор к абоненту — ваша задача.
+    yield {"type": "message", "text": (
+        f"Это пример агента. Абонент: **{profile['owner']['full_name']}**. "
+        f"Статья: «{top['title'] if top else 'не найдена'}».\n\n{answer}")}
+
+
+async def llm(messages: list[dict]) -> str:
+    """Вызов вашей модели (OpenAI-совместимый /chat/completions). Замените, если у модели другой API."""
+    if not LLM_BASE_URL or not LLM_MODEL:
+        raise RuntimeError("Модель не настроена: задайте LLM_BASE_URL, LLM_API_KEY и LLM_MODEL в .env")
+    headers = {"Authorization": f"Bearer {LLM_API_KEY}"} if LLM_API_KEY else {}
+    try:
+        async with httpx.AsyncClient(base_url=LLM_BASE_URL, timeout=120) as c:
+            r = await c.post("/chat/completions", headers=headers,
+                             json={"model": LLM_MODEL, "messages": messages, "temperature": 0.2})
+            r.raise_for_status()
+            return r.json()["choices"][0]["message"]["content"] or ""
+    except httpx.HTTPStatusError as e:
+        raise RuntimeError(f"Модель ответила ошибкой {e.response.status_code}: {e.response.text[:200]}") from e
+    except httpx.HTTPError as e:
+        raise RuntimeError(f"Не удалось обратиться к модели ({LLM_BASE_URL}): {e}") from e
+
+
+@app.post("/chat")
+async def chat(body: ChatIn, authorization: str = Header(...)):
+    async def stream():
+        try:
+            async for ev in handle(body, authorization):
+                yield sse(ev)
+        except httpx.HTTPStatusError as e:   # ошибка стенда (ошибки модели приходят как RuntimeError из llm())
+            yield sse({"type": "error", "text": f"Стенд ответил ошибкой: {e.response.text[:200]}"})
+        except Exception as e:  # noqa: BLE001
+            yield sse({"type": "error", "text": f"Ошибка агента: {e}"})
+    return StreamingResponse(stream(), media_type="text/event-stream")
+
+
+@app.post("/chat/proactive")
+async def proactive(authorization: str = Header(...)):
+    return None   # верните {"title", "text", "message", "button"}, чтобы показать плашку на главной
+
+
+@app.get("/health")
+def health():
+    return {"ok": True}

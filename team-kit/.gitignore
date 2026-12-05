@@ -1,0 +1,6 @@
+/.env
+/.env.*
+!/.env.example
+/app/node_modules/
+/app/build/
+/agent-example/__pycache__/
