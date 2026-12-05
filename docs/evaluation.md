@@ -6,7 +6,7 @@
 
 Все восемь примеров, опубликованных для настройки в PR №8, входят в открытую часть. Три из них перенесены из первого разбиения. Замены для контроля выбраны с той же парой `intent_id,decision` по порядку SHA-256 от `motif-eval-v2:<id>`. Размеры частей и поддержка меток сохранились. SHA-256 манифеста версии 2 — `c6e7f5b338adbd2d4ecb987d409c0701a0deac029d97a46d10bae2fc81ef980a`. [Примеры контракта](https://github.com/ziperk/enigma_vector_train/pull/8)
 
-В открытой паре `m021` («какой у меня тариф») размечен как `2,self`, `m040` («как перейти на другой тариф») — как `8,self`. Контрольные метки и список спорных случаев находятся в закрытом каталоге ответственного. Владелец задач оценки в GitHub — BollyBovly. Для команды разработки предназначены [список частей](../evals/evaluation_split.csv) и [открытые метки](../evals/open_labels.csv). [Задача разметки](https://github.com/ziperk/enigma_vector_train/issues/5) · [Задача оценки](https://github.com/ziperk/enigma_vector_train/issues/6)
+В открытой паре `m021` («какой у меня тариф») размечен как `2,self`, `m040` («как перейти на другой тариф») — как `8,self`. В репозитории доступны [список частей](../evals/evaluation_split.csv), [100 открытых меток](../evals/open_labels.csv) и [50 контрольных меток](../evals/check_reference/control_labels.csv). Список спорных случаев ведёт ответственный за оценку BollyBovly. [Задача разметки](https://github.com/ziperk/enigma_vector_train/issues/5) · [Задача оценки](https://github.com/ziperk/enigma_vector_train/issues/6)
 
 Аудит подтвердил уникальность всех 150 исходных ID и точное покрытие разбиением и метками. Части не пересекаются. Поддержка по черновой разметке указана в таблице.
 
@@ -47,7 +47,7 @@
 
 ### Независимая проверка эталона
 
-Ответственный за оценку выгружает контрольные тексты с пустыми полями `intent_id,decision,reason`. Команда для выгрузки приведена ниже. Второй участник заполняет их по справочнику до просмотра черновых ответов. Ответственный сверяет пары по ID, совместно разбирает расхождения и фиксирует имя разметчика, дату и итоговые метки в закрытом журнале. Согласованный `control_labels.csv` доступен ответственному за оценку. После согласования он повторяет аудит и замер. В Git входят открытая разметка и агрегированные результаты.
+Ответственный за оценку выгружает контрольные тексты с пустыми полями `intent_id,decision,reason`. Команда для выгрузки приведена ниже. Второй участник заполняет их по справочнику до просмотра черновых ответов. Ответственный сверяет пары по ID, совместно разбирает расхождения и фиксирует имя разметчика, дату и итоговые метки в закрытом журнале. После согласования ответственный повторяет аудит и замер на согласованных метках. Опубликованная контрольная часть воспроизводит оценки версии 2. Для будущего слепого замера потребуется отдельная выборка с закрытыми метками.
 
 # Проверка структуры прогнозов и расчёт качества
 
@@ -88,18 +88,18 @@ Macro-F1 — среднее F1 по классам 0–15 с равным вес
 python3 -B -m unittest discover -v -s evals
 python3 -m evals.evaluate --validate /path/to/predictions.csv
 python3 -m evals.evaluate --review-csv /path/to/control_review.csv
-python3 -m evals.evaluate --audit --reference-dir /path/to/private
-(umask 077 && python3 -m evals.evaluate --reference-dir /path/to/private /path/to/predictions.csv > /path/to/private/score.md)
+python3 -m evals.evaluate --audit
+(umask 077 && python3 -m evals.evaluate /path/to/predictions.csv > /path/to/private/score.md)
 ```
 
-Оценщик ищет `control_labels.csv` в каталоге из `--reference-dir`. Каталог по умолчанию — `evals/check_reference`.
+По умолчанию оценщик читает опубликованные метки из `evals/check_reference/control_labels.csv`. Для другой версии контрольных меток передайте её каталог через `--reference-dir`.
 
 ## Вызов из Python
 
 ```python
 from evals.evaluate import evaluate_predictions
 
-result = evaluate_predictions("predictions.csv", reference_dir="/path/to/private")
+result = evaluate_predictions("predictions.csv")
 control = result.splits["control"]
 print(control.macro_f1, control.decision_accuracy, result.passes_control)
 ```
