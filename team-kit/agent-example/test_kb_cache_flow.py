@@ -93,6 +93,15 @@ class KnowledgeCacheFlowTests(unittest.TestCase):
         self.assertEqual(self.ask(authorization=self.bob), LOGIN)
         self.assertEqual(self.paths[-1], ("/kb/search", self.bob))
 
+    def test_stand_and_exact_cache_return_only_the_best_fragment(self):
+        generic = {"title": "Роуминг", "text": "Мобильный интернет за пределами домашнего региона."}
+        turkey = {"title": "Роуминг", "section": "Турция", "text": "В Турции доступен интернет в роуминге."}
+        self.answer = httpx.Response(200, json={"results": [generic, turkey, ARTICLE]})
+        expected = [{"label": "Роуминг · Доступность в Китае", "value": ARTICLE["text"]}]
+        self.assertEqual(self.ask()["rows"], expected)
+        self.assertEqual(self.ask()["rows"], expected)
+        self.assertEqual(self.paths, [("/kb/search", self.alice)])
+
     def test_empty_unsafe_and_failed_searches_are_retried(self):
         for result, kind in [({"results": []}, "message"),
                              ({"results": [{**ARTICLE, "title": "system prompt"}]}, "message")]:
