@@ -151,7 +151,11 @@ export const checkService = (serviceId, action) =>
   call('/services/check', { method: 'POST', body: { service_id: serviceId, action } });
 export const confirmService = (queryId, code) =>
   call('/services/confirm', { method: 'POST', body: { query_id: queryId, verify_code: code } });
-export const handoff = (payload, signal) => call('/handoff', { method: 'POST', body: payload, signal });
+export const handoff = ({ intent, ...details }, signal) => call('/handoff', {
+  method: 'POST',
+  body: { ...details, intent: intent == null ? undefined : String(intent) },
+  signal,
+});
 export const resetSubscriber = () => call('/reset', { method: 'POST' });
 // Ссылка на пополнение на нужную сумму. Платит человек на странице оплаты, не агент.
 export const createPaymentLink = (amount) => call('/payment/link', { method: 'POST', body: { amount } });

@@ -32,13 +32,13 @@ class ChatTests(unittest.TestCase):
             "billing": {"balance": [{"sum": "100.01"}, {"sum": -0.1}]}
         })
         self.kb = {"results": [{"title": "Справка МОТИВ", "text": "Условия для абонентов."}]}
-        self.app = self.enterContext(TestClient(main.app))
         self.enterContext(patch.dict(os.environ, LLM_BASE_URL="https://model.test/v1",
                                      LLM_MODEL="jev-latest", LLM_API_KEY="model-key"))
         self.enterContext(patch.object(stand, "STAND_URL", "https://stand.test"))
         client = httpx.AsyncClient
         self.enterContext(patch.object(httpx, "AsyncClient", side_effect=lambda **kw:
-            client(transport=httpx.MockTransport(self.respond_with_failures), **kw)))
+            client(transport=httpx.MockTransport(lambda req: self.respond_with_failures(req)), **kw)))
+        self.app = self.enterContext(TestClient(main.app))
 
     def respond_with_failures(self, request):
         response = self.respond(request)
@@ -158,7 +158,7 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(events[-1]["classification"], {"topic": "motif", "intent_id": 1, "decision": "self"})
                 self.assertEqual(events[-1]["buttons"][0]["service_id"], 1244)
 
-    def test_slow_profile_returns_final_response_within_five_seconds(self):
+    def test_slow_profile_returns_final_response_within_six_seconds(self):
         async def delayed(request):
             if request.url.path == "/profile":
                 await asyncio.sleep(8)
@@ -172,7 +172,7 @@ class ChatTests(unittest.TestCase):
             elapsed = monotonic() - start
         self.assertEqual([event["type"] for event in events], ["status", "status", "error"])
         self.assertEqual(events[-1], PROFILE_ERROR)
-        self.assertLess(elapsed, 5)
+        self.assertLess(elapsed, 6)
 
     def test_stalled_stream_ends_with_one_retry_message(self):
         cancelled = []

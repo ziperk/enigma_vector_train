@@ -5,6 +5,8 @@ from contextlib import aclosing, asynccontextmanager
 from time import monotonic
 from typing import Literal
 
+import httpx
+
 from fastapi import BackgroundTasks, FastAPI, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
@@ -23,7 +25,9 @@ FINAL_EVENT_RESERVE = 0.1
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.kb_index = KnowledgeIndex()
-    yield
+    async with httpx.AsyncClient(timeout=CHAT_TIMEOUT, limits=httpx.Limits(keepalive_expiry=60)) as models:
+        app.state.model_client = models
+        yield
 
 
 app = FastAPI(title="Агент поддержки МОТИВ", lifespan=lifespan)
@@ -57,7 +61,7 @@ async def chat(body: ChatIn, request: Request, background: BackgroundTasks, auth
 
     async def stream():
         events = handle(body.message, history, authorization, request.app.state.kb_index, background,
-                        deadline=deadline - FINAL_EVENT_RESERVE)
+                        model_client=request.app.state.model_client, deadline=deadline - FINAL_EVENT_RESERVE)
         async with aclosing(events):
             while True:
                 try:

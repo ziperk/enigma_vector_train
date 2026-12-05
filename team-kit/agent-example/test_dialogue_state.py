@@ -16,12 +16,12 @@ from classifier import ClassificationUnavailable
 
 class DialogueStateTests(unittest.TestCase):
     def setUp(self):
-        self.client = self.enterContext(TestClient(main.app))
         self.enterContext(patch.dict(os.environ, LLM_MODEL="jev-latest", LLM_BASE_URL="https://model.test/v1",
                                      FALLBACK_LLM_BASE_URL="", FALLBACK_LLM_MODEL=""))
         http_client = httpx.AsyncClient
         self.enterContext(patch.object(httpx, "AsyncClient", side_effect=lambda **kw:
             http_client(transport=httpx.MockTransport(self.respond), **kw)))
+        self.client = self.enterContext(TestClient(main.app))
 
     def respond(self, request):
         if request.url.path == "/v1/systemone":
@@ -56,7 +56,7 @@ class DialogueStateTests(unittest.TestCase):
         event = frames[-1]
         content = event.get("text") or event.get("title") or event.get("summary")
         self.assertIsInstance(content, str, event)
-        if event["type"] == "card":
+        if event["type"] == "card" and not event.get("collapsible_sources"):
             content = "\n".join([content, *(f"{row['label']}: {row['value']}" for row in event["rows"])])
         assistant = {"role": "assistant", "content": content}
         if event.get("dialogue_state"):
@@ -183,7 +183,7 @@ class DialogueStateTests(unittest.TestCase):
             {"role": "user", "content": "Хочу заблокировать номер"},
             {"role": "assistant", "content": history[1]["content"]},
             {"role": "user", "content": "Роуминг в Турции?"},
-            {"role": "assistant", "content": "Из базы знаний МОТИВ\nРоуминг: Условия связи."},
+            {"role": "assistant", "content": "Условия связи."},
         ])
 
     def test_switch_to_service_with_missing_name_sets_new_pending_question(self):

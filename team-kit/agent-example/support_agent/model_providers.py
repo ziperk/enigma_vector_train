@@ -134,18 +134,22 @@ class ModelProvider:
     base_url: str
     model: str
     api_key: str = field(repr=False)
+    reasoning_effort: str | None = None
 
     @classmethod
     def from_env(cls, prefix: str) -> "ModelProvider":
         model = os.getenv(prefix + "MODEL", "jev-latest" if prefix == "JEV_" else "")
-        if prefix == "FALLBACK_LLM_":
+        if prefix in ("LLM_", "FALLBACK_LLM_") and model.split("/")[-1].lower().startswith("deepseek-"):
+            source = "deepseek"
+        elif prefix == "FALLBACK_LLM_":
             source = "fallback_llm"
         elif model.split("/")[-1].lower().startswith("jev"):
             source = "jev"
         else:
             source = "llm"
+        effort = os.getenv("DEEPSEEK_REASONING_EFFORT") if source == "deepseek" else None
         return cls(source, os.getenv(prefix + "BASE_URL", "").rstrip("/"),
-                   model, os.getenv(prefix + "API_KEY", ""))
+                   model, os.getenv(prefix + "API_KEY", ""), effort or None)
 
     async def predict(self, client: httpx.AsyncClient, context: dict, usage: dict,
                       *, min_confidence: float | None = None, retry_connect: bool = True) -> Classification:
@@ -171,7 +175,10 @@ class ModelProvider:
                 {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
             ]}
             if self.source == "deepseek":
-                body["thinking"] = {"type": "disabled"}
+                body["thinking"] = {"type": "enabled" if self.reasoning_effort else "disabled"}
+                if self.reasoning_effort:
+                    body.pop("temperature")
+                    body["reasoning_effort"] = self.reasoning_effort
             data = await self._post(client, "chat/completions", body, usage,
                                     retry_connect=retry_connect and "dialogue_state" in context)
             route = _chat_route(data, schema)

@@ -6,13 +6,14 @@ from collections.abc import AsyncIterator
 import httpx
 from starlette.background import BackgroundTasks
 
-from classifier import ClassificationUnavailable, classify, model_context
+from classifier import ClassificationUnavailable, FlashBudget, classify, model_context
 
 from .classification_prompt import Classification, ContextualClassification
 from .dialogue import TOPIC_QUESTIONS
 from .events import RETRY_LATER, CLARIFY, LOGIN, clarification, message
 from .input_guard import SubscriberMessage
 from .kb_index import KnowledgeIndex
+from .replies import render_reply
 from .routing import direct_reply, refers_to_phone, requests_number_retirement
 from .stand import lookup, lookup_status
 
@@ -29,7 +30,8 @@ def ask_for_request(state: dict | None) -> dict:
 
 
 async def handle(request: str, history: list[dict], authorization: str,
-                 kb_index: KnowledgeIndex, background: BackgroundTasks, *, deadline: float) -> AsyncIterator[dict]:
+                 kb_index: KnowledgeIndex, background: BackgroundTasks, *, model_client: httpx.AsyncClient,
+                 deadline: float) -> AsyncIterator[dict]:
     auth = re.fullmatch(r"(?i)Bearer +([A-Za-z0-9._~+/=-]+)", authorization)
     if not auth:
         yield LOGIN
@@ -42,46 +44,49 @@ async def handle(request: str, history: list[dict], authorization: str,
     if not subscriber.text:
         yield ask_for_request(state)
         return
-    async with httpx.AsyncClient(timeout=5) as client:
-        try:
-            route = await classify(client, context, deadline=deadline)
-        except ClassificationUnavailable:
-            route = None
+    flash_budget = FlashBudget()
+    try:
+        route = await classify(model_client, context, deadline=deadline, flash_budget=flash_budget)
+    except ClassificationUnavailable:
+        route = None
 
-        retiring_number = requests_number_retirement(subscriber.text, state)
-        if retiring_number:
-            route = Classification(topic="motif", intent_id=6, decision="handoff")
-        if route is None:
-            yield {**RETRY_LATER, "dialogue_state": state} if state else RETRY_LATER
+    retiring_number = requests_number_retirement(subscriber.text, state)
+    if retiring_number:
+        route = Classification(topic="motif", intent_id=6, decision="handoff")
+    if route is None:
+        yield {**RETRY_LATER, "dialogue_state": state} if state else RETRY_LATER
+        return
+
+    if isinstance(route, ContextualClassification) and state:
+        if route.dialogue_act == "close":
+            yield {**message("Хорошо, закроем этот вопрос."),
+                   "classification": Classification(topic="unclear", intent_id=0, decision="clarify").model_dump()}
             return
+        if route.dialogue_act == "new_request":
+            state = None
+            context = {**context, "history": []}
+        elif (route.dialogue_act == "unanswered" or route.topic != "motif"
+              or route.intent_id != state["active_intent"]):
+            route = Classification(topic="motif", intent_id=state["active_intent"], decision="clarify")
 
-        if isinstance(route, ContextualClassification) and state:
-            if route.dialogue_act == "close":
-                yield {**message("Хорошо, закроем этот вопрос."),
-                       "classification": Classification(topic="unclear", intent_id=0, decision="clarify").model_dump()}
-                return
-            if route.dialogue_act == "new_request":
-                state = None
-                context = {**context, "history": []}
-            elif (route.dialogue_act == "unanswered" or route.topic != "motif"
-                  or route.intent_id != state["active_intent"]):
-                route = Classification(topic="motif", intent_id=state["active_intent"], decision="clarify")
-
-        event = direct_reply(route, subscriber.text, context["message"], state,
-                             mentions_phone=refers_to_phone(request, history), retiring_number=retiring_number)
-        if event is None:
-            yield {"type": "status", "label": lookup_status(route.intent_id)}
-            event = await lookup(client, route.intent_id, subscriber.text, context, authorization, deadline,
+    event = direct_reply(route, subscriber.text, context["message"], state,
+                         mentions_phone=refers_to_phone(request, history), retiring_number=retiring_number)
+    if event is None:
+        yield {"type": "status", "label": lookup_status(route.intent_id)}
+        async with httpx.AsyncClient(timeout=5) as subscriber_client:
+            event = await lookup(subscriber_client, route.intent_id, subscriber.text, context, authorization, deadline,
                                  kb_index=kb_index, background=background)
-            if event["type"] == "error":
-                yield event
-                return
-        if subscriber.filtered:
-            if event["type"] == "handoff" or (route.topic == "motif" and route.decision == "handoff"):
-                yield ask_for_request(state or ({"active_intent": route.intent_id} if route.intent_id else None))
-                return
-            if event.get("buttons"):
-                event = {**event, "buttons": [button for button in event["buttons"] if button["kind"] == "reply"]}
-        if route.topic == "motif" and route.intent_id and event["type"] in ("message", "card"):
-            event = {"dialogue_state": {"active_intent": route.intent_id}, **event}
-        yield {**event, "classification": route.model_dump()}
+        if event["type"] == "error":
+            yield event
+            return
+    if subscriber.filtered:
+        if event["type"] == "handoff" or (route.topic == "motif" and route.decision == "handoff"):
+            yield ask_for_request(state or ({"active_intent": route.intent_id} if route.intent_id else None))
+            return
+        if event.get("buttons"):
+            event = {**event, "buttons": [button for button in event["buttons"] if button["kind"] == "reply"]}
+    if route.topic == "motif" and route.intent_id and event["type"] in ("message", "card"):
+        event = {"dialogue_state": {"active_intent": route.intent_id}, **event}
+    if not subscriber.filtered and route.topic == "motif" and route.decision == "self":
+        event = await render_reply(model_client, event, context["message"], route.intent_id, flash_budget.deadline(deadline))
+    yield {**event, "classification": route.model_dump()}

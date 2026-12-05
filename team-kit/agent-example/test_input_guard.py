@@ -18,7 +18,6 @@ from test_jev_fixtures import jev_choices
 
 class InputGuardTests(unittest.TestCase):
     def setUp(self):
-        self.client = self.enterContext(TestClient(main.app))
         self.enterContext(patch.dict(os.environ, LLM_MODEL="jev-latest", LLM_BASE_URL="https://jev.test/v1",
                                      FALLBACK_LLM_MODEL="gpt-5.4-mini", FALLBACK_LLM_BASE_URL="https://gpt.test/v1"))
         self.calls = []
@@ -28,6 +27,7 @@ class InputGuardTests(unittest.TestCase):
         transport = httpx.MockTransport(self.respond)
         client = httpx.AsyncClient
         self.enterContext(patch.object(httpx, "AsyncClient", side_effect=lambda **kw: client(transport=transport, **kw)))
+        self.client = self.enterContext(TestClient(main.app))
 
     def respond(self, request):
         path = request.url.path

@@ -3,12 +3,13 @@
 import asyncio
 import json
 import unittest
+from dataclasses import replace
 from time import monotonic
 from unittest.mock import patch
 
 import httpx
 
-from classifier import HANDLER_RESERVE, ClassificationUnavailable, classify_with_providers
+from classifier import FlashBudget, ClassificationUnavailable, classify_with_providers, handler_reserve
 from support_agent.model_providers import ModelProvider
 from test_jev_fixtures import jev_choices
 
@@ -30,8 +31,38 @@ class ProviderMeasurementTests(unittest.IsolatedAsyncioTestCase):
         transport = httpx.MockTransport(respond)
         async with httpx.AsyncClient(transport=transport) as client:
             return await classify_with_providers(client, CONTEXT, primary, fallback,
-                                                 deadline=monotonic() + HANDLER_RESERVE + budget,
+                                                 deadline=monotonic() + handler_reserve(primary, fallback) + budget,
                                                  attempts=self.attempts)
+
+    def test_flash_deadline_does_not_restart_for_generation(self):
+        budget = FlashBudget()
+        with patch("classifier.monotonic", return_value=10):
+            self.assertEqual(budget.deadline(20), 14)
+        with patch("classifier.monotonic", return_value=13):
+            self.assertEqual(budget.deadline(20), 14)
+            self.assertEqual(FlashBudget().deadline(15), 15)
+
+    async def test_jev_first_then_flash_after_two_seconds(self):
+        for slow in (False, True):
+            calls = {}
+
+            async def respond(request):
+                calls[request.url.host] = monotonic()
+                if request.url.host == "ds.test":
+                    return completion({})
+                if slow:
+                    await asyncio.sleep(10)
+                answers = {k: {"type": "choice", "choice": v, "confidence": 0.99}
+                           for k, v in jev_choices("motif", 15, "self").items()}
+                return httpx.Response(200, json={"answers": answers})
+
+            route = await self.classify(respond, JEV, DEEPSEEK, budget=3)
+            self.assertEqual(route.model_dump(), ROUTE)
+            if slow:
+                delay = calls["ds.test"] - calls["jev.test"]
+                self.assertAlmostEqual(delay, 2, delta=0.15)
+            else:
+                self.assertNotIn("ds.test", calls)
 
     async def test_deepseek_accounts_for_retried_call_and_cache_hit(self):
         calls = 0
@@ -55,6 +86,16 @@ class ProviderMeasurementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.attempts[0]["usage"], {"cost": 0.001})
         self.assertEqual(self.attempts[0]["http_status"], 503)
         self.assertEqual(self.attempts[1]["usage"], {"prompt_tokens": 15, "completion_tokens": 7, "cached_tokens": 3})
+
+    async def test_deepseek_low_effort_enables_thinking(self):
+        def respond(request):
+            body = json.loads(request.content)
+            self.assertEqual(body["thinking"], {"type": "enabled"})
+            self.assertEqual(body["reasoning_effort"], "low")
+            return completion({})
+
+        route = await self.classify(respond, replace(DEEPSEEK, reasoning_effort="low"))
+        self.assertEqual(route.model_dump(), ROUTE)
 
     async def test_low_confidence_jev_is_still_counted_when_gpt_wins(self):
         def respond(request):

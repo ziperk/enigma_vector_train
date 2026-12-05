@@ -9,8 +9,8 @@ import TopUpSheet from '../components/TopUpSheet';
 
 const SUGGESTED = ['Не работает интернет', 'Почему списались деньги?', 'Сколько у меня осталось ГБ?'];
 const MAX_MESSAGE_LENGTH = 4000;
-// Оставляем время на отрисовку сообщения до пятисекундного лимита.
-const CHAT_WAIT_MS = 4900;
+// Оставляем время на отрисовку сообщения до шестисекундного лимита.
+const CHAT_WAIT_MS = 5900;
 const HANDOFF_UNCONFIRMED = 'Подтверждение от оператора пока не получено. Обращение могло быть зарегистрировано.';
 const now = () => new Date().toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
 let seq = 0;
@@ -135,7 +135,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
         } else if (ev.type === 'card') {
           closeSteps();
           answered = true;
-          push({ role: 'assistant', card: { title: ev.title, rows: ev.rows || [] }, buttons: ev.buttons, dialogue_state: ev.dialogue_state });
+          push({ role: 'assistant', card: { text: ev.text, collapsibleSources: ev.collapsible_sources, title: ev.title, rows: ev.rows || [] }, buttons: ev.buttons, dialogue_state: ev.dialogue_state });
         } else if (ev.type === 'handoff') {
           closeSteps();
           awaitingHandoff = true;
@@ -247,16 +247,21 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
               </div>
             );
           }
+          const cardRows = m.card?.rows.map((r, i) => (
+            <div key={i} className="kv-row"><span>{r.label}</span><b>{r.value}</b></div>
+          ));
           const isUser = m.role === 'user';
           return (
             <React.Fragment key={m.id}>
               <div className={'msg ' + (isUser ? 'out' : 'in') + (m.error ? ' err' : '') + (m.system ? ' sys' : '')}>
                 {m.card ? (
                   <div className="kv-card">
-                    {m.card.title && <div className="kv-title">{m.card.title}</div>}
-                    {m.card.rows.map((r, i) => (
-                      <div key={i} className="kv-row"><span>{r.label}</span><b>{r.value}</b></div>
-                    ))}
+                    {m.card.text && formatText(m.card.text)}
+                    {m.card.collapsibleSources ? (
+                      <details><summary>Источники ответа</summary>{cardRows}</details>
+                    ) : (
+                      <>{m.card.title && <div className="kv-title">{m.card.title}</div>}{cardRows}</>
+                    )}
                   </div>
                 ) : formatText(m.text)}
                 {m.classification && (

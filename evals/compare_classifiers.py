@@ -44,11 +44,12 @@ def routes_for(variants):
             raise ValueError("Добавьте DEEPSEEK_API_KEY в team-kit/.env")
         model = os.getenv("DEEPSEEK_MODEL") or "deepseek-flash"
         url = os.getenv("DEEPSEEK_BASE_URL") or "https://api.deepseek.com"
-        routes["deepseek"] = (ModelProvider("deepseek", url.rstrip("/"), model, key), None)
+        effort = os.getenv("DEEPSEEK_REASONING_EFFORT") or None
+        routes["deepseek"] = (ModelProvider("deepseek", url.rstrip("/"), model, key, effort), None)
     if "jev_gpt" in variants:
         primary = primary_provider()
         backup = fallback_provider(primary)
-        if primary.source != "jev" or not primary.base_url or backup is None:
+        if primary.source != "jev" or not primary.base_url or backup is None or backup.source == "deepseek":
             raise ValueError("Для jev_gpt настройте Jev и FALLBACK_LLM в team-kit/.env")
         routes["jev_gpt"] = (primary, backup)
     return routes
@@ -107,7 +108,7 @@ async def collect(contexts, routes, repeats, seed, output):
 
 def run(args):
     from dotenv import load_dotenv
-    from classifier import CHAT_TIMEOUT, FALLBACK_DELAY, HANDLER_RESERVE, _min_confidence
+    from classifier import CHAT_TIMEOUT, FALLBACK_DELAY, _min_confidence, handler_reserve
     from main import ChatIn, DELIVERY_RESERVE, FINAL_EVENT_RESERVE
     from support_agent.classification_prompt import history_user_limit, model_context
 
@@ -131,7 +132,10 @@ def run(args):
         "cases_sha256": hashlib.sha256(cases_path.read_bytes()).hexdigest(),
         "models": {v: {p.source: p.model for p in chain if p is not None} for v, chain in routes.items()},
         "chat_timeout_s": CHAT_TIMEOUT,
-        "classification_budget_s": round(CHAT_TIMEOUT - DELIVERY_RESERVE - FINAL_EVENT_RESERVE - HANDLER_RESERVE, 3),
+        "classification_budget_s_by_variant": {
+            variant: round(CHAT_TIMEOUT - DELIVERY_RESERVE - FINAL_EVENT_RESERVE - handler_reserve(primary, fallback), 3)
+            for variant, (primary, fallback) in routes.items()
+        },
         "fallback_delay_s": FALLBACK_DELAY, "jev_min_confidence": _min_confidence(),
         "history_max_users": history_user_limit(), "prices": prices,
     }

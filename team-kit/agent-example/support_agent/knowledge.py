@@ -1,4 +1,7 @@
 """Темы поиска и карточка проверенных фрагментов базы знаний."""
+import re
+
+from .kb_index import _terms
 from .dialogue import KB_DETAILS
 from .events import clarification, operator
 from .input_guard import has_control_text
@@ -32,6 +35,27 @@ def validated_articles(results: list[dict]) -> list[dict]:
     return articles
 
 
+def relevant_passage(rows: list[dict], question: str) -> str:
+    """Выбираем предложение из статьи, сохраняя следующее условие или пояснение."""
+    query = set(_terms(question))
+    best_score = -1
+    best = ""
+    for row in rows:
+        sentences = re.split(r"(?<=[.!?])\s+|\n+", row["value"].strip())
+        for pos, sentence in enumerate(sentences):
+            if not sentence.strip():
+                continue
+            score = 2 * len(query.intersection(_terms(sentence))) + len(query.intersection(_terms(row["label"])))
+            if score > best_score:
+                best_score = score
+                best = sentence
+                if pos + 1 < len(sentences) and re.match(
+                    r"(?:При |Если |Кроме |Исключени|Однако |Только |Стоимость )", sentences[pos + 1], re.I
+                ):
+                    best += " " + sentences[pos + 1]
+    return best
+
+
 def kb_card(articles: list[dict], question: str, intent: int) -> dict:
     """Собрать ответ из фрагментов, прошедших validated_articles."""
     offer = operator(question, intent, "Нужно уточнить условия для абонента.", ["База знаний"], offer=True)
@@ -40,4 +64,5 @@ def kb_card(articles: list[dict], question: str, intent: int) -> dict:
     if not rows:
         prompt = KB_DETAILS
         return clarification(f"Не нашёл подходящей справки. {prompt}", intent, [offer], pending_question=prompt)
-    return {"type": "card", "title": "Из базы знаний МОТИВ", "rows": rows, "buttons": [offer]}
+    return {"type": "card", "title": "Из базы знаний МОТИВ", "text": relevant_passage(rows, question),
+            "collapsible_sources": True, "rows": rows, "buttons": [offer]}

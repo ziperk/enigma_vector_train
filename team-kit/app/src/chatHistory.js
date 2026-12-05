@@ -3,7 +3,8 @@ const MAX_HISTORY_LENGTH = 200;
 const MAX_TURN_LENGTH = 8000;
 
 export const asHistoryText = (message) => message.text
-  || (message.card ? [message.card.title, ...(message.card.rows || []).map((r) => `${r.label}: ${r.value}`)].filter(Boolean).join('\n') : '');
+  || (message.card?.collapsibleSources && message.card.text)
+  || (message.card ? [message.card.text, message.card.title, ...(message.card.rows || []).map((r) => `${r.label}: ${r.value}`)].filter(Boolean).join('\n') : '');
 
 export function buildRequestHistory(messages) {
   const turns = [];

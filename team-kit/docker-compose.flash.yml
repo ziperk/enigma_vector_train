@@ -1,0 +1,8 @@
+services:
+  agent:
+    environment:
+      LLM_MODEL: deepseek-flash
+      LLM_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      LLM_API_KEY: ${DEEPSEEK_API_KEY:?Set DEEPSEEK_API_KEY in team-kit/.env}
+      DEEPSEEK_REASONING_EFFORT: ""
+      FALLBACK_LLM_BASE_URL: ""
