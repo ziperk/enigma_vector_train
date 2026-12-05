@@ -125,9 +125,8 @@ async function refresh(signal) {
   save({ ...session, access_token: t.access_token, refresh_token: t.refresh_token });
 }
 
-async function call(path, { method = 'GET', body, query } = {}, retried = false) {
+async function call(path, { method = 'GET', body, query, signal = getSessionSignal() } = {}, retried = false) {
   if (!session) throw new StandError(401, { message: 'Нужно войти' });
-  const signal = getSessionSignal();
   const qs = query ? '?' + new URLSearchParams(query).toString() : '';
   const r = await fetch(`${STAND_URL}${path}${qs}`, {
     method, signal,
@@ -139,7 +138,7 @@ async function call(path, { method = 'GET', body, query } = {}, retried = false)
   if (r.status === 401 && data.code === 10121 && !retried) {
     await refresh(signal);
     checkSession(signal);
-    return call(path, { method, body, query }, true);
+    return call(path, { method, body, query, signal }, true);
   }
   if (!r.ok) throw new StandError(r.status, data);
   return data;
@@ -152,7 +151,7 @@ export const checkService = (serviceId, action) =>
   call('/services/check', { method: 'POST', body: { service_id: serviceId, action } });
 export const confirmService = (queryId, code) =>
   call('/services/confirm', { method: 'POST', body: { query_id: queryId, verify_code: code } });
-export const handoff = (payload) => call('/handoff', { method: 'POST', body: payload });
+export const handoff = (payload, signal) => call('/handoff', { method: 'POST', body: payload, signal });
 export const resetSubscriber = () => call('/reset', { method: 'POST' });
 // Ссылка на пополнение на нужную сумму. Платит человек на странице оплаты, не агент.
 export const createPaymentLink = (amount) => call('/payment/link', { method: 'POST', body: { amount } });

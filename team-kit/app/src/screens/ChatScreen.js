@@ -9,6 +9,9 @@ import TopUpSheet from '../components/TopUpSheet';
 
 const SUGGESTED = ['Не работает интернет', 'Почему списались деньги?', 'Сколько у меня осталось ГБ?'];
 const MAX_MESSAGE_LENGTH = 4000;
+// Оставляем время на отрисовку сообщения до пятисекундного лимита.
+const CHAT_WAIT_MS = 4900;
+const HANDOFF_UNCONFIRMED = 'Подтверждение от оператора пока не получено. Обращение могло быть зарегистрировано.';
 const now = () => new Date().toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
 let seq = 0;
 const nid = () => `${Date.now()}-${seq++}`;
@@ -31,6 +34,27 @@ function renderInline(text, keyBase) {
 const formatText = (t) => String(t || '').split('\n').map((line, i) => <p key={i}>{renderInline(line, i)}</p>);
 
 const emptyChat = () => ({ messages: [], persona: 'assistant' });
+
+async function withReplyDeadline(sessionSignal, operation) {
+  if (sessionSignal.aborted) return;
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  sessionSignal.addEventListener('abort', abort, { once: true });
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new DOMException('Ответ задерживается. Попробуйте ещё раз.', 'TimeoutError'));
+      abort();
+    }, CHAT_WAIT_MS);
+  });
+  try {
+    await Promise.race([operation(controller.signal), timeout]);
+  } finally {
+    clearTimeout(timer);
+    sessionSignal.removeEventListener('abort', abort);
+    abort();
+  }
+}
 
 export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProfileChanged }) {
   const [chat, setChat] = useState(() => loadChat() ?? emptyChat());
@@ -61,23 +85,23 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     ...prev, messages: prev.messages.map((m) => (m.id === id ? fn(m) : m)),
   }));
 
-  const doHandoff = useCallback(async (ev) => {
-    if (sessionSignal.aborted) return;
+  const doHandoff = useCallback(async (ev, signal) => {
+    if (signal.aborted) return;
     const question = ev.question || [...messagesRef.current].reverse().find((m) => m.role === 'user')?.text || '';
     try {
-      const r = await handoff({ summary: ev.summary || '', question, checked: ev.checked || null, intent: ev.intent ?? null });
+      const r = await handoff({ summary: ev.summary || '', question, checked: ev.checked || null, intent: ev.intent ?? null }, signal);
+      if (signal.aborted) return;
       setChat((prev) => ({ ...prev, persona: 'operator' }));
       push({ role: 'assistant', system: true, text: `${r.message} Номер обращения: **${r.ticket_id}**.`, dialogue_state: ev.dialogue_state });
     } catch (e) {
-      if (!sessionSignal.aborted) push({ role: 'assistant', error: true, text: `Не удалось передать оператору: ${e.message}` });
+      if (!signal.aborted) push({ role: 'assistant', error: true, text: `Не удалось передать оператору: ${e.message}` });
     }
-  }, [sessionSignal]);
+  }, []);
 
   const send = useCallback(async (raw) => {
     const text = (raw !== undefined ? raw : input).trim();
     if (!text || text.length > MAX_MESSAGE_LENGTH || busy) return;
     setInput('');
-    const history = buildRequestHistory(messagesRef.current);
     push({ role: 'user', text });
 
     if (persona === 'operator') {
@@ -88,10 +112,13 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     setBusy(true);
     setWaiting(true);
     let stepsId = null;
+    let answered = false;
+    let awaitingHandoff = false;
     const closeSteps = () => { if (stepsId) patch(stepsId, (m) => ({ ...m, done: true })); };
-    try {
-      for await (const ev of runAgent({ message: text, history, token: getToken(), signal: sessionSignal })) {
-        if (sessionSignal.aborted) return;
+    const receive = async (signal) => {
+      const history = buildRequestHistory(messagesRef.current);
+      for await (const ev of runAgent({ message: text, history, token: getToken(), signal })) {
+        if (signal.aborted) return;
         setWaiting(false);
         if (!ev || !ev.type) continue;
         if (ev.type === 'status') {
@@ -103,20 +130,37 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
           }
         } else if (ev.type === 'message') {
           closeSteps();
+          answered = true;
           push({ role: 'assistant', text: ev.text, buttons: ev.buttons, classification: ev.classification, dialogue_state: ev.dialogue_state });
         } else if (ev.type === 'card') {
           closeSteps();
+          answered = true;
           push({ role: 'assistant', card: { title: ev.title, rows: ev.rows || [] }, buttons: ev.buttons, dialogue_state: ev.dialogue_state });
         } else if (ev.type === 'handoff') {
           closeSteps();
-          await doHandoff(ev);
+          awaitingHandoff = true;
+          await doHandoff(ev, signal);
+          if (!signal.aborted) {
+            awaitingHandoff = false;
+            answered = true;
+          }
+          return;
         } else if (ev.type === 'error') {
           closeSteps();
+          answered = true;
           push({ role: 'assistant', error: true, text: ev.text });
         }
       }
+      if (!answered && !signal.aborted) throw new Error('Поток завершился без ответа.');
+    };
+    try {
+      await withReplyDeadline(sessionSignal, receive);
     } catch (e) {
-      if (!sessionSignal.aborted) push({ role: 'assistant', error: true, text: `Агент недоступен: ${e.message}` });
+      if (!sessionSignal.aborted && (e.name !== 'TimeoutError' || awaitingHandoff || !answered)) {
+        let detail = e.name === 'TimeoutError' ? e.message : `Агент недоступен: ${e.message}`;
+        if (awaitingHandoff) detail = HANDOFF_UNCONFIRMED;
+        push({ role: 'assistant', error: true, text: detail });
+      }
     } finally {
       closeSteps();
       setWaiting(false);
@@ -138,7 +182,11 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     else if (b.kind === 'service') setSheet(b);
     else if (b.kind === 'handoff') {
       setBusy(true);
-      try { await doHandoff(b); } finally { setBusy(false); }
+      try {
+        await withReplyDeadline(sessionSignal, (signal) => doHandoff(b, signal));
+      } catch (e) {
+        if (!sessionSignal.aborted) push({ role: 'assistant', error: true, text: HANDOFF_UNCONFIRMED });
+      } finally { setBusy(false); }
     }
   };
 

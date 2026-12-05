@@ -21,7 +21,6 @@ from .subscriber import PROFILE_INTENTS, profile_event
 
 
 STAND_URL = os.getenv("STAND_URL", "http://localhost:8080").rstrip("/")
-KB_SEARCH_TIMEOUT = 5.0
 logger = logging.getLogger("uvicorn.error")
 
 
@@ -73,29 +72,28 @@ async def lookup(
     error = KB_ERROR if in_kb else PROFILE_ERROR
     path = "/kb/search" if in_kb else "/profile"
     started = monotonic()
-    # Поиск стенда может занимать до 4,5 с после статуса «Ищу в базе знаний».
-    timeout = KB_SEARCH_TIMEOUT if in_kb else deadline - started
-    scope = cache_scope(authorization) if in_kb and kb_index is not None else None
-    generation = kb_index.generation if kb_index is not None and in_kb else 0
     try:
-        params = None
-        if in_kb:
-            query = kb_search_text(context)
-            if len(query) > 500 or "[скрыто]" in query:
-                scope = None
-            if scope is not None:
-                try:
-                    cached = await asyncio.to_thread(kb_index.search, scope, intent, query)
-                except Exception as exc:
-                    logger.warning("kb cache search failed error_type=%s", type(exc).__name__)
-                    cached = []
-                if cached:
-                    logger.info("kb source=cache intent=%d ms=%.1f", intent, (monotonic() - started) * 1000)
-                    return kb_card(cached, question, intent)
-            params = {"q": f"{KB_TOPICS[intent]} {query}"[:500], "limit": 5}
-        response = await asyncio.wait_for(
-            client.get(f"{STAND_URL}{path}", headers=headers, params=params), timeout,
-        )
+        if started >= deadline:
+            raise TimeoutError
+        async with asyncio.timeout(deadline - started):
+            params = None
+            if in_kb:
+                scope = cache_scope(authorization) if kb_index is not None else None
+                generation = kb_index.generation if scope is not None else 0
+                query = kb_search_text(context)
+                if len(query) > 500 or "[скрыто]" in query:
+                    scope = None
+                if scope is not None:
+                    try:
+                        cached = await asyncio.to_thread(kb_index.search, scope, intent, query)
+                    except Exception as exc:
+                        logger.warning("kb cache search failed error_type=%s", type(exc).__name__)
+                        cached = []
+                    if cached:
+                        logger.info("kb source=cache intent=%d ms=%.1f", intent, (monotonic() - started) * 1000)
+                        return kb_card(cached, question, intent)
+                params = {"q": f"{KB_TOPICS[intent]} {query}"[:500], "limit": 5}
+            response = await client.get(f"{STAND_URL}{path}", headers=headers, params=params)
         response.raise_for_status()
         if in_kb:
             body = response.json()
