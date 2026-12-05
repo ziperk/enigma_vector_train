@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from time import monotonic
 
 import httpx
+from starlette.background import BackgroundTasks
 
 from classifier import ClassificationUnavailable, classify, model_context
 
@@ -12,7 +13,8 @@ from .classification_prompt import Classification, ContextualClassification
 from .dialogue import TOPIC_QUESTIONS
 from .events import CLARIFY, LOGIN, clarification, message
 from .input_guard import SubscriberMessage
-from .routing import direct_reply, refers_to_phone
+from .kb_index import KnowledgeIndex
+from .routing import direct_reply, refers_to_phone, requests_number_retirement
 from .stand import lookup, lookup_status
 
 
@@ -27,7 +29,8 @@ def ask_for_request(state: dict | None) -> dict:
     return {**event, "classification": route.model_dump()}
 
 
-async def handle(request: str, history: list[dict], authorization: str) -> AsyncIterator[dict]:
+async def handle(request: str, history: list[dict], authorization: str,
+                 kb_index: KnowledgeIndex, background: BackgroundTasks) -> AsyncIterator[dict]:
     deadline = monotonic() + 6
     auth = re.fullmatch(r"(?i)Bearer +([A-Za-z0-9._~+/=-]+)", authorization)
     if not auth:
@@ -45,6 +48,12 @@ async def handle(request: str, history: list[dict], authorization: str) -> Async
         try:
             route = await classify(client, context, deadline=deadline)
         except ClassificationUnavailable:
+            route = None
+
+        retiring_number = requests_number_retirement(subscriber.text, state)
+        if retiring_number:
+            route = Classification(topic="motif", intent_id=6, decision="handoff")
+        if route is None:
             if state:
                 yield {**message("Не удалось разобрать последнее сообщение. Повторите его, пожалуйста."),
                        "dialogue_state": state}
@@ -65,10 +74,11 @@ async def handle(request: str, history: list[dict], authorization: str) -> Async
                 route = Classification(topic="motif", intent_id=state["active_intent"], decision="clarify")
 
         event = direct_reply(route, subscriber.text, context["message"], state,
-                             mentions_phone=refers_to_phone(request, history))
+                             mentions_phone=refers_to_phone(request, history), retiring_number=retiring_number)
         if event is None:
             yield {"type": "status", "label": lookup_status(route.intent_id)}
-            event = await lookup(client, route.intent_id, subscriber.text, context, authorization, deadline)
+            event = await lookup(client, route.intent_id, subscriber.text, context, authorization, deadline,
+                                 kb_index=kb_index, background=background)
             if event["type"] == "error":
                 yield event
                 return

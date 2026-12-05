@@ -1,16 +1,24 @@
 """HTTP API чата МОТИВ."""
 import json
+from contextlib import asynccontextmanager
 from typing import Literal
 
-from fastapi import FastAPI, Header
+from fastapi import BackgroundTasks, FastAPI, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from support_agent.chat import handle
 from support_agent.dialogue import DialogueState
+from support_agent.kb_index import KnowledgeIndex
 
-app = FastAPI(title="Агент поддержки МОТИВ")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.kb_index = KnowledgeIndex()
+    yield
+
+
+app = FastAPI(title="Агент поддержки МОТИВ", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
@@ -35,14 +43,14 @@ class ChatIn(BaseModel):
 
 
 @app.post("/chat")
-async def chat(body: ChatIn, authorization: str = Header("")):
+async def chat(body: ChatIn, request: Request, background: BackgroundTasks, authorization: str = Header("")):
     history = [turn.model_dump() for turn in body.history]
 
     async def stream():
-        async for event in handle(body.message, history, authorization):
+        async for event in handle(body.message, history, authorization, request.app.state.kb_index, background):
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
-    return StreamingResponse(stream(), media_type="text/event-stream")
+    return StreamingResponse(stream(), media_type="text/event-stream", background=background)
 
 
 @app.post("/chat/proactive")

@@ -15,10 +15,34 @@ REFUND = re.compile(
     r"(?:(?:мне|мои|ошибочный|списанные)\s+)*(?:деньги|денег|средств\w*|плат[её]ж\w*|списанное)\b",
     re.I,
 )
-CANCEL_NUMBER = re.compile(
-    r"\b(?:не\s+нуж(?:ен|на|но|ны)|отказаться\s+от\s+номера|расторгнуть\s+договор)\b",
-    re.I,
+END_SERVICE = re.compile(
+    r"(?:я )?(?:(?:ухожу|хочу уйти|решил[а]? уйти) (?:от вас|из мотива|к другому оператору)"
+    r"|(?:хочу |решил[а]? )(?:отказаться от (?:своего )?номера|расторгнуть договор(?: с вами)?)"
+    r"|(?:перехожу|хочу перейти) к другому оператору"
+    r"|(?:мне )?(?:мой |этот )?номер (?:мне )?(?:уже |больше )*не нужен)"
 )
+BLOCK_REQUEST = re.compile(r"(?:как |хочу |прошу )?(?:заблокируй(?:те)?|заблокировать|блокнуть) (?:мой |этот )?номер")
+NUMBER_ANSWER = re.compile(r"(?:он )?(?:мне )?(?:уже |больше |совсем )*не нужен")
+
+
+def requests_number_retirement(request: str, state: dict | None) -> bool:
+    """Однозначное волеизъявление абонента; остальные формулировки оценивает модель."""
+    text = " ".join(request.casefold().split()).strip(".! ")
+    if text.endswith("?"):
+        return False
+    about_number = bool(state and state.get("pending_question") in (BLOCK_REASON, BLOCK_OPTIONS))
+    # Учитываем только утверждения абонента целиком, чтобы отрицание,
+    # условие или последующее «передумал» не оформляли обращение.
+    clauses = re.split(r"\s*[,.;!?]+\s*", re.sub(r"^(?:здравствуйте|пожалуйста)\b[, ]*", "", text))
+    retiring = False
+    for clause in clauses:
+        if BLOCK_REQUEST.fullmatch(clause):
+            about_number = True
+        elif END_SERVICE.fullmatch(clause) or (about_number and NUMBER_ANSWER.fullmatch(clause)):
+            retiring = True
+        else:
+            return False
+    return retiring
 
 
 def offer_operator(question: str, intent: int) -> dict:
@@ -31,7 +55,7 @@ def refers_to_phone(request: str, history: list[dict]) -> bool:
 
 
 def direct_reply(route: Classification, request: str, question: str, state: dict | None = None, *,
-                 mentions_phone: bool = False) -> dict | None:
+                 mentions_phone: bool = False, retiring_number: bool = False) -> dict | None:
     """Вернуть готовое событие или передать сценарий обработчику стенда.
 
     Намерение проверяем по тексту обращения после фильтрации. В резюме
@@ -61,7 +85,7 @@ def direct_reply(route: Classification, request: str, question: str, state: dict
     if intent in (4, 5) and REFUND.match(request):
         return operator(question, intent, "Абонент просит проверить возврат средств.")
     if route.decision == "handoff":
-        if intent == 6 and CANCEL_NUMBER.search(request):
+        if intent == 6 and retiring_number:
             return operator(question, intent, "Уточните причину отказа от номера и обсудите условия обслуживания.")
         return offer_operator(question, intent)
 

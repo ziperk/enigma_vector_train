@@ -129,7 +129,7 @@ class ModelProvider:
                    model, os.getenv(prefix + "API_KEY", ""))
 
     async def predict(self, client: httpx.AsyncClient, context: dict, usage: dict,
-                      *, min_confidence: float | None = None) -> Classification:
+                      *, min_confidence: float | None = None, retry_connect: bool = True) -> Classification:
         history_rules = HISTORY_RULES if context.get("history") else ""
         if "dialogue_state" in context:
             history_rules += CONTEXTUAL_RULES
@@ -152,7 +152,7 @@ class ModelProvider:
                 {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
             ]}
             data = await self._post(client, "chat/completions", body, usage,
-                                    retry_connect="dialogue_state" in context)
+                                    retry_connect=retry_connect and "dialogue_state" in context)
             route = _chat_route(data, schema)
         if (isinstance(route, ContextualClassification) and route.dialogue_act == "new_request"
                 and route.topic != "motif" and route.intent_id != 0):

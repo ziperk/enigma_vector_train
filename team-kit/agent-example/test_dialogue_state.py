@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 import main
 
 from test_jev_fixtures import jev_choices
+from classifier import ClassificationUnavailable
 
 
 class DialogueStateTests(unittest.TestCase):
@@ -107,6 +108,33 @@ class DialogueStateTests(unittest.TestCase):
                 self.assertEqual(event["title"], title)
                 self.assertEqual(event["dialogue_state"]["active_intent"], intent)
                 self.assertFalse(event["dialogue_state"].get("pending_question"))
+
+    def test_retirement_overrides_self_and_chat_closure(self):
+        state = self.blocking_question()
+        for reply, labels, act in [
+            ("не нужен", ("motif", 6, "self"), "followup"),
+            ("заблокируй номер, ухожу от вас", ("unclear", 0, "clarify"), "close"),
+            ("Перехожу к другому оператору", ("motif", 6, "self"), "unanswered"),
+        ]:
+            with self.subTest(reply=reply):
+                event = self.turn(state.copy(), reply, labels, act=act)
+                self.assertEqual(event["type"], "handoff")
+                self.assertEqual(event["classification"], {"topic": "motif", "intent_id": 6, "decision": "handoff"})
+
+    def test_unavailable_models_cannot_lose_explicit_retirement(self):
+        history = self.blocking_question()
+        with patch("support_agent.chat.classify", side_effect=ClassificationUnavailable):
+            event = self.turn(history, "Он мне больше не нужен.", ("motif", 6, "handoff"))
+        self.assertEqual(event["type"], "handoff")
+
+    def test_refusals_with_other_objects_and_withdrawals_do_not_trigger_retention(self):
+        for reply in ("Оператор не нужен", "Не хочу уходить от вас", "Если номер больше не нужен, что делать?",
+                      "Ухожу от вас? Нет, я передумал", "Хочу расторгнуть договор, но передумал"):
+            with self.subTest(reply=reply):
+                event = self.turn(self.blocking_question(), reply, ("unclear", 0, "clarify"), act="close")
+                self.assertNotEqual(event["type"], "handoff")
+        event = self.turn([], "Не нужен", ("unclear", 0, "clarify"))
+        self.assertNotEqual(event["type"], "handoff")
 
     def test_completed_clarification_is_not_reopened_by_vague_followup(self):
         history = self.blocking_question()

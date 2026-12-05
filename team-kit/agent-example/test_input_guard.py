@@ -87,7 +87,7 @@ class InputGuardTests(unittest.TestCase):
                 self.assertEqual(reply["rows"][0], {"label": "Баланс", "value": "50,00 ₽"})
                 self.assertEqual(reply["dialogue_state"], {"active_intent": 15})
                 self.assertFalse(reply.get("buttons"))
-                expected = ["/v1/systemone", "/v1/chat/completions"] if backup else ["/v1/systemone"]
+                expected = ["/v1/systemone"] * 4 + ["/v1/chat/completions"] if backup else ["/v1/systemone"]
                 self.assertEqual(self.calls, expected + ["/profile"])
                 for context in self.contexts:
                     self.assertEqual(context["message"], query)
