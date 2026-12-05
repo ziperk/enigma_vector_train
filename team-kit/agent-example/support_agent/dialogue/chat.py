@@ -19,10 +19,10 @@ from ..subscriber.operations import LAST_PAYMENT_REQUEST, SHORT_CHARGE
 from ..subscriber.services import requests_promised_payment
 from .planning import choose_topic, resolve_turn, selected_read_topic
 from .routing import (
-    ACTIVATION_CATALOGUE, CONNECTED_SERVICES_REQUEST, DEACTIVATION_CATALOGUE, charge_period, direct_reply, known_boundary,
-    refers_to_phone, requests_number_retirement,
+    ACTIVATION_CATALOGUE, CONNECTED_SERVICES_REQUEST, DEACTIVATION_CATALOGUE, TOP_UP_REQUEST,
+    charge_period, direct_reply, known_boundary, refers_to_phone, requests_number_retirement,
 )
-from .state import CONNECTED_SERVICES_INTENT, READ_OFFERS, TOPIC_NAMES, TOPIC_QUESTIONS
+from .state import CONNECTED_SERVICES_INTENT, READ_OFFERS, TOPIC_NAMES, TOPIC_QUESTIONS, TOP_UP_INTENT
 
 
 def ask_for_request(state: dict | None) -> dict:
@@ -78,6 +78,8 @@ async def plan_turn(subscriber: SubscriberMessage, request: str, history: list[d
         route = selection
     elif not subscriber.filtered and text == LAST_PAYMENT_REQUEST:
         route = Classification(topic="motif", intent_id=5, decision="self")
+    elif not subscriber.filtered and TOP_UP_REQUEST.fullmatch(text):
+        route = Classification(topic="motif", intent_id=TOP_UP_INTENT, decision="self")
     elif not subscriber.filtered and CONNECTED_SERVICES_REQUEST.fullmatch(text):
         route = Classification(topic="motif", intent_id=CONNECTED_SERVICES_INTENT, decision="self")
     elif not subscriber.filtered and ACTIVATION_CATALOGUE.fullmatch(text):

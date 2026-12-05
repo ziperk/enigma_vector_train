@@ -28,6 +28,7 @@ GOALS = {
     14: "activate_service_or_pack",
     15: "money_balance",
     16: "connected_services",
+    17: "top_up_balance",
 }
 
 

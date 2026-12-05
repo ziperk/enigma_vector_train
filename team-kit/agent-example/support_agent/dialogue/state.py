@@ -18,6 +18,7 @@ CHARGE_TERMS_OFFER = "Хотите, помогу разобраться с ус�
 BALANCE_OFFER = "Хотите, помогу проверить, почему баланс изменился?"
 TARIFF_OFFER = "Хотите, помогу разобраться, что входит в ваш тариф?"
 CONNECTED_SERVICES_INTENT = 16
+TOP_UP_INTENT = 17
 Offer = Literal["review_charges", "charge_terms", "tariff_allowances"]
 # Только информационные продолжения, которые интерфейс действительно показал.
 READ_OFFERS = {
@@ -31,6 +32,7 @@ TOPIC_NAMES = (
     "смена тарифа", "отключение услуги", "условия связи в поездке", "настройки устройства",
     "дата абонплаты", "остатки пакетов", "подключение услуги", "баланс счёта",
     "подключённые услуги",
+    "пополнение баланса",
 )
 
 
@@ -54,6 +56,7 @@ TOPIC_QUESTIONS = {
     14: "Какую услугу или какой пакет вы хотите подключить?",
     15: "Что именно вы хотите узнать о балансе счёта?",
     CONNECTED_SERVICES_INTENT: "Вам нужен общий список подключённых услуг или информация о конкретной услуге?",
+    TOP_UP_INTENT: "Вы хотите внести новый платёж или проверить уже сделанное пополнение?",
 }
 
 # В ответ абоненту могут вернуться только вопросы, которые задаёт сам агент.
@@ -65,9 +68,9 @@ _OTHER_QUESTIONS = {
 
 class DialogueState(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    active_intent: int = Field(ge=1, le=CONNECTED_SERVICES_INTENT)
+    active_intent: int = Field(ge=1, le=len(TOPIC_NAMES) - 1)
     pending_question: str | None = Field(default=None, min_length=1, max_length=500)
-    alternative_intent: int | None = Field(default=None, ge=1, le=CONNECTED_SERVICES_INTENT)
+    alternative_intent: int | None = Field(default=None, ge=1, le=len(TOPIC_NAMES) - 1)
     offered_step: Offer | None = None
     knowledge_turn: int | None = Field(default=None, ge=1, le=20)
 
