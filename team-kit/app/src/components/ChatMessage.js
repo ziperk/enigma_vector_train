@@ -20,6 +20,10 @@ function renderInline(text, keyBase) {
   return nodes;
 }
 const formatText = (t) => String(t || '').split('\n').map((line, i) => <p key={i}>{renderInline(line, i)}</p>);
+const renderRows = (rows) => rows.map((r, i) => (
+  <div key={i} className="kv-row"><span>{r.label}</span><b>{r.value}</b></div>
+));
+const needsOperator = (row) => row.value === 'Через оператора';
 
 export default function ChatMessage({ message: m, busy, usedActions, copied, onButton, onCopy }) {
   if (m.steps) {
@@ -36,9 +40,27 @@ export default function ChatMessage({ message: m, busy, usedActions, copied, onB
       </div>
     );
   }
-  const cardRows = m.card?.rows.map((r, i) => (
-    <div key={i} className="kv-row"><span>{r.label}</span><b>{r.value}</b></div>
-  ));
+  const rows = m.card?.rows || [];
+  const deactivationList = m.card?.title === 'Подключённые услуги' && !m.card.collapsibleSources;
+  const operatorRows = deactivationList ? rows.filter(needsOperator) : [];
+  const hasOperatorServices = operatorRows.length > 0;
+  const visibleRows = hasOperatorServices ? rows.filter((row) => !needsOperator(row)) : rows;
+  const buttons = m.buttons || [];
+  const visibleButtons = hasOperatorServices ? buttons.filter((button) => button.kind !== 'handoff') : buttons;
+  const operatorOnly = hasOperatorServices && !visibleRows.length;
+  const renderButtons = (items) => items.length > 0 && (
+    <div className="msg-actions-row">
+      {items.map((b, i) => {
+        const used = usedActions.includes(actionKey(b));
+        return (
+          <button key={i} className={'msg-action-btn' + (i > 0 ? ' secondary' : '')}
+            disabled={used || (busy && b.kind !== 'link')} onClick={() => onButton(b)}>
+            {used ? (b.kind === 'handoff' ? 'Запрос оператору отправлен' : 'Запрос по услуге отправлен') : b.label}
+          </button>
+        );
+      })}
+    </div>
+  );
   const isUser = m.role === 'user';
   return (
     <>
@@ -47,11 +69,12 @@ export default function ChatMessage({ message: m, busy, usedActions, copied, onB
           <div className="kv-card">
             {m.card.text && formatText(m.card.text)}
             {m.card.collapsibleSources ? (
-              <details><summary>Источники ответа</summary>{cardRows}</details>
+              <details><summary>Источники ответа</summary>{renderRows(visibleRows)}</details>
             ) : (
-              <>{m.card.title && <div className="kv-title">{m.card.title}</div>}{cardRows}</>
+              <>{m.card.title && <div className="kv-title">{m.card.title}</div>}{renderRows(visibleRows)}</>
             )}
-            {!m.card.collapsibleSources && m.card.followUp && <p className="kv-follow-up">{m.card.followUp}</p>}
+            {operatorOnly && <p>Все услуги из списка отключает оператор.</p>}
+            {!m.card.collapsibleSources && !operatorOnly && m.card.followUp && <p className="kv-follow-up">{m.card.followUp}</p>}
           </div>
         ) : formatText(m.text)}
         {m.classification && (
@@ -59,18 +82,13 @@ export default function ChatMessage({ message: m, busy, usedActions, copied, onB
             topic={m.classification.topic} · intent_id={m.classification.intent_id} · decision={m.classification.decision}
           </small></div>
         )}
-        {m.buttons && m.buttons.length > 0 && (
-          <div className="msg-actions-row">
-            {m.buttons.map((b, i) => {
-              const used = usedActions.includes(actionKey(b));
-              return (
-                <button key={i} className={'msg-action-btn' + (i > 0 ? ' secondary' : '')}
-                  disabled={used || (busy && b.kind !== 'link')} onClick={() => onButton(b)}>
-                  {used ? (b.kind === 'handoff' ? 'Запрос оператору отправлен' : 'Запрос по услуге отправлен') : b.label}
-                </button>
-              );
-            })}
-          </div>
+        {renderButtons(visibleButtons)}
+        {hasOperatorServices && (
+          <details className="service-disclosure">
+            <summary>Отключение через оператора ({operatorRows.length})</summary>
+            {renderRows(operatorRows)}
+            {renderButtons(buttons.filter((button) => button.kind === 'handoff'))}
+          </details>
         )}
         <span className="t">{m.time}</span>
       </div>

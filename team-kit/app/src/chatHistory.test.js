@@ -72,6 +72,31 @@ test('a card follow-up appears after the facts and stays in the conversation', a
   expect(runAgent.mock.calls[1][0].history.at(-1).content).toBe(`Ваш тариф\nАбонплата: 313,00 ₽\n${followUp}`);
 });
 
+test('operator-only services and the handoff button start in a collapsed section', async () => {
+  runAgent.mockReturnValueOnce([{
+    type: 'card', title: 'Подключённые услуги',
+    rows: [
+      { label: 'Кино', value: 'Можно отключить' },
+      { label: 'Тарифная опция', value: 'Через оператора' },
+    ],
+    buttons: [
+      { kind: 'service', label: 'Отключить Кино', service_id: 81, action: 'deactivate' },
+      { kind: 'handoff', label: 'Позвать оператора' },
+    ],
+  }]);
+
+  await click(question);
+  const card = document.querySelector('.kv-card');
+  const details = card.closest('.msg').querySelector('details');
+  expect([...card.querySelectorAll('.kv-row span')].map((row) => row.textContent)).toEqual(['Кино']);
+  expect(card.closest('.msg').querySelector('.msg-actions-row button').textContent).toBe('Отключить Кино');
+  expect(details.open).toBe(false);
+  expect(details.firstElementChild.tagName).toBe('SUMMARY');
+  expect(details.firstElementChild.textContent).toBe('Отключение через оператора (1)');
+  expect(details.querySelector('.kv-row span').textContent).toBe('Тарифная опция');
+  expect(details.querySelector('button').textContent).toBe('Позвать оператора');
+});
+
 test('deactivation asks for a reason before SMS and records it only after confirmation', async () => {
   stand.getProfile.mockResolvedValue({
     available_services: [{ id: 81, name: 'Кино', is_active: true, can_deactivate: true }],

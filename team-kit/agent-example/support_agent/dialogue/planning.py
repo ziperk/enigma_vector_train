@@ -3,12 +3,12 @@
 from dataclasses import dataclass
 
 from ..classification.prompts import Classification, ContextualClassification
-from .state import READ_OFFERS, TOPIC_NAMES, choice_question
+from .state import CONNECTED_SERVICES_INTENT, READ_OFFERS, TOPIC_NAMES, choice_question
 from ..responses.events import CLARIFY, message
 from ..knowledge.articles import KB_TOPICS
 
 
-ACCOUNT_TOPIC_IDS = {2, 4, 5, 12, 13, 15}
+ACCOUNT_TOPIC_IDS = {2, 4, 5, 12, 13, 15, CONNECTED_SERVICES_INTENT}
 READ_TOPIC_IDS = ACCOUNT_TOPIC_IDS | KB_TOPICS.keys()
 OPTION_LABELS = ({"1", "первое", "первый вариант"}, {"2", "второе", "второй вариант"})
 

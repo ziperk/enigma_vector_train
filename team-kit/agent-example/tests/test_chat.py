@@ -297,6 +297,52 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(card["type"], "card")
         self.assertEqual(card["rows"][0]["value"], "99,91 ₽")
 
+    def test_connected_services_and_packages_are_read_only(self):
+        self.profile = httpx.Response(200, json={
+            "available_services": [
+                {"id": 1, "name": "АнтиАОН", "is_active": True, "can_deactivate": True},
+                {"id": 2, "name": "Новая подписка", "is_active": False, "can_activate": True},
+            ],
+            "billing": {
+                "services": {
+                    "service": [{"id": 1, "fullName": "АнтиАОН"}, {"id": 3, "fullName": "Голосовая почта"}],
+                    "ownTariffService": [{"id": 4, "fullName": "Переадресация"}],
+                },
+                "resourcePack": [{"unit_name": "Гб", "volume": "5", "nominal": "10"}],
+            },
+        })
+        card = self.read_events("хочу получить список подключенных пакетов и услуг", history=[])[-1]
+        self.assertEqual(self.calls, ["/profile"])
+        self.assertEqual(card["title"], "Подключённые пакеты и услуги")
+        self.assertEqual(card["classification"], {"topic": "motif", "intent_id": 16, "decision": "self"})
+        self.assertEqual(card["dialogue_state"], {"active_intent": 16})
+        self.assertEqual(card["rows"], [
+            {"label": "АнтиАОН", "value": "Подключено"},
+            {"label": "Голосовая почта", "value": "Подключено"},
+            {"label": "Переадресация", "value": "Подключено"},
+            {"label": "Интернет", "value": "5 из 10 ГБ"},
+        ])
+        self.assertFalse(card.get("buttons"))
+
+    def test_connected_services_from_models_and_empty_profile(self):
+        self.enable_backup()
+        self.route = ("motif", 16, "self")
+        self.backup["intent_id"] = 16
+        self.profile = httpx.Response(200, json={"available_services": [
+            {"id": 2, "name": "Новая подписка", "is_active": False, "can_activate": True},
+        ]})
+        for failed_primary in (False, True):
+            with self.subTest(failed_primary=failed_primary):
+                self.calls.clear()
+                self.timeout = failed_primary
+                history = [{"role": "assistant", "content": "Подключённые услуги", "dialogue_state": {"active_intent": 16}}]
+                event = self.read_events("Что сейчас активно на моём номере?", history=history)[-1]
+                self.assertEqual(event["classification"]["intent_id"], 16)
+                self.assertEqual(event["type"], "message")
+                self.assertFalse(event.get("buttons"))
+                expected = ["/v1/systemone", "/v1/chat/completions", "/profile"] if failed_primary else ["/v1/systemone", "/profile"]
+                self.assertEqual(self.calls, expected)
+
     def test_tariff(self):
         self.route = ("motif", 2, "self")
         self.profile = httpx.Response(200, json={

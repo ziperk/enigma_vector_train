@@ -7,20 +7,27 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..dialogue.state import conversation_window, turn_state
+from ..dialogue.state import CONNECTED_SERVICES_INTENT, conversation_window, turn_state
 from ..input_guard import HIDDEN, HIDDEN_PHONE, SubscriberMessage, redact_chat_text
+
+
+BATCH_MAX_INTENT = 15
 
 
 class Classification(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     topic: Literal["motif", "off_topic", "unclear"]
-    intent_id: int = Field(ge=0, le=15)
+    intent_id: int = Field(ge=0, le=CONNECTED_SERVICES_INTENT)
     decision: Literal["self", "clarify", "handoff"]
+
+
+class BatchClassification(Classification):
+    intent_id: int = Field(ge=0, le=BATCH_MAX_INTENT)
 
 
 class ContextualClassification(Classification):
     dialogue_act: Literal["followup", "correction", "accept_offer", "ambiguous", "unanswered", "new_request", "close"] = Field(exclude=True)
-    alternative_intent: int | None = Field(default=None, ge=1, le=15, exclude=True)
+    alternative_intent: int | None = Field(default=None, ge=1, le=CONNECTED_SERVICES_INTENT, exclude=True)
     reference_turn: int = Field(default=0, ge=0, le=20, exclude=True)
 
 
@@ -50,6 +57,9 @@ INTENTS = (
     "Добавить дополнительную услугу оператора, в том числе голосовую или контентную, приобрести пакет или подключить обещанный платёж. "
     "Требуется изменить состав услуг на счёте, добавить операторскую опцию или объём ресурсов.",
     "Посмотреть текущую сумму денег на лицевом счёте.",
+    "Узнать, какие дополнительные услуги, подписки или пакеты уже подключены на своём номере. "
+    "Список подключённых пакетов и услуг — одна цель. Остатки минут, SMS и трафика относятся к классу 13. "
+    "Выбирай self для просмотра состава подключённых услуг.",
 )
 
 # Jev выбирает цель по описанию, наружу агент возвращает числовой код справочника.
@@ -69,6 +79,7 @@ JEV_GOALS = {
     "remaining_allowance": (13, None, INTENTS[13]),
     "activate_service_or_pack": (14, None, INTENTS[14]),
     "money_balance": (15, None, INTENTS[15]),
+    "connected_services": (CONNECTED_SERVICES_INTENT, "self", INTENTS[CONNECTED_SERVICES_INTENT]),
     "unclear_goal": (0, "clarify", "Нет единственной определимой задачи: приветствие, нет описания проблемы, "
                      "общая просьба о помощи, несколько равноправных целей."),
     "unsupported_goal": (0, "handoff", "Есть определённая задача вне перечисленных услуг, в том числе перенос номера, "
@@ -86,7 +97,8 @@ CRITERIA = {
         "off_topic": "Вся содержательная просьба явно относится к другой сфере.",
         "unclear": "Содержательная тема отсутствует или по контексту её невозможно установить.",
     },
-    "intent_id": {goal: description for goal, (_, _, description) in JEV_GOALS.items()},
+    "intent_id": {goal: description for goal, (intent, _, description) in JEV_GOALS.items()
+                  if intent <= BATCH_MAX_INTENT},
     "decision": {
         "self": "Есть сценарий самостоятельной помощи. Агент проверяет данные или платёж, объясняет условия и операции, "
         "проводит диагностику, даёт инструкцию или предлагает действие с подтверждением. "
@@ -100,7 +112,10 @@ CRITERIA = {
 }
 CONTEXTUAL_CRITERIA = {
     **CRITERIA,
-    "intent_id": {**CRITERIA["intent_id"], "unclear_goal": "Нет конкретной цели или признаков какой-либо задачи."},
+    "intent_id": {
+        **{goal: description for goal, (_, _, description) in JEV_GOALS.items()},
+        "unclear_goal": "Нет конкретной цели или признаков какой-либо задачи.",
+    },
     "dialogue_act": {
         "followup": "Цель прежняя. Абонент уточняет параметр услуги или отвечает на вопрос по ней. Упоминание параметра не означает, что он неисправен или требует подключения.",
         "correction": "Абонент отвергает трактовку, указывает на пропущенную цель или выбирает одну из предложенных целей. Определи исправленную цель по его словам.",
@@ -208,7 +223,7 @@ CONTEXTUAL_RULES = (
 )
 CHAT_RESPONSE_FORMAT = (
     " Верни только JSON с topic, целым intent_id и decision. "
-    + json.dumps({**CRITERIA, "intent_id": dict(enumerate(INTENTS))}, ensure_ascii=False)
+    + json.dumps({**CRITERIA, "intent_id": dict(enumerate(INTENTS[:BATCH_MAX_INTENT + 1]))}, ensure_ascii=False)
 )
 CONTEXTUAL_RESPONSE_FORMAT = (
     " Верни только плоский JSON. Обязательные поля и варианты их значений: "

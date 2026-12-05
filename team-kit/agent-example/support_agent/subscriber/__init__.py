@@ -1,8 +1,9 @@
 """Выбор ответа для обращений, которым нужны данные профиля."""
+from ..dialogue.state import CONNECTED_SERVICES_INTENT
 from .account import balance_card, charge_card, resources_card, tariff_card
 from .internet import diagnose_internet
 from .operations import charges_card, payments_card
-from .services import matching_service
+from .services import connected_services_card, matching_service
 
 
 PROFILE_INTENTS = {
@@ -16,6 +17,7 @@ PROFILE_INTENTS = {
     13: "Проверяю остатки пакетов…",
     14: "Проверяю возможность подключения…",
     15: "Проверяю баланс…",
+    CONNECTED_SERVICES_INTENT: "Проверяю подключённые услуги…",
 }
 
 
@@ -35,5 +37,7 @@ def profile_event(intent: int, profile: dict, request: str, question: str, *, la
             return resources_card(profile)
         case 15:
             return balance_card(profile)
+        case _ if intent == CONNECTED_SERVICES_INTENT:
+            return connected_services_card(profile, request)
         case _:
             return matching_service(profile, request, question, intent)
