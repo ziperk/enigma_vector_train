@@ -37,6 +37,7 @@ export function redactStoredMessages(messages, secrets) {
       result.card = {
         title: redact(result.card.title),
         rows: (result.card.rows || []).map(({ label, value }) => ({ label: redact(label), value: redact(value) })),
+        ...(result.card.followUp ? { followUp: redact(result.card.followUp) } : {}),
       };
     }
     if (result.dialogue_state?.pending_question) {

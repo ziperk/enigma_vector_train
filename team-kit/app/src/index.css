@@ -315,6 +315,7 @@ button { font-family: inherit; }
 .msg code { background: rgba(255,255,255,.08); border-radius: 4px; padding: 0 4px; font-size: 13px; }
 .msg-action-btn:disabled { opacity: .5; cursor: default; }
 .kv-card { min-width: 220px; }
+.kv-follow-up { margin: 10px 0 0; line-height: 1.45; }
 .kv-title { font-weight: 700; font-size: 15px; margin-bottom: 8px; }
 .kv-row { display: flex; justify-content: space-between; gap: 16px; padding: 6px 0; border-top: 1px solid rgba(255,255,255,.07); }
 .kv-row span { color: var(--muted); }

@@ -56,6 +56,56 @@ afterEach(() => {
   runAgent.mockReset();
 });
 
+test('a card follow-up appears after the facts and stays in the conversation', async () => {
+  const followUp = 'Подскажите, где именно тариф не отображается?';
+  runAgent.mockReturnValueOnce([{
+    type: 'card', title: 'Ваш тариф', rows: [{ label: 'Абонплата', value: '313,00 ₽' }],
+    follow_up: followUp, buttons: [{ kind: 'reply', label: 'Подробнее' }],
+  }]);
+  await click(question);
+  const row = document.querySelector('.kv-card .kv-row');
+  expect(row.textContent).toContain('313,00 ₽');
+  expect(row.nextElementSibling.textContent).toBe(followUp);
+  expect(JSON.parse(sessionStorage.getItem('motiv_chat_history')).messages.at(-1).card.followUp).toBe(followUp);
+  runAgent.mockReturnValueOnce([]);
+  await click('Подробнее');
+  expect(runAgent.mock.calls[1][0].history.at(-1).content).toBe(`Ваш тариф\nАбонплата: 313,00 ₽\n${followUp}`);
+});
+
+test('deactivation asks for a reason before SMS and records it only after confirmation', async () => {
+  stand.getProfile.mockResolvedValue({
+    available_services: [{ id: 81, name: 'Кино', is_active: true, can_deactivate: true }],
+  });
+  const checkService = jest.spyOn(stand, 'checkService').mockResolvedValue({ query_id: 'ticket' });
+  const confirmService = jest.spyOn(stand, 'confirmService').mockResolvedValue({ message: 'Услуга отключена.' });
+  runAgent.mockReturnValueOnce([{
+    type: 'card', title: 'Подключённые услуги', rows: [{ label: 'Кино', value: 'Можно отключить' }],
+    buttons: [{ kind: 'service', label: 'Отключить Кино', service_id: 81, action: 'deactivate' }],
+  }]);
+
+  await click(question);
+  await click('Отключить Кино');
+  const select = document.querySelector('.sheet select');
+  const submit = document.querySelector('.sheet .btn-fill');
+  expect(submit.disabled).toBe(true);
+  expect(checkService).not.toHaveBeenCalled();
+  await act(async () => {
+    select.value = 'unused';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await click('Отключить');
+  expect(checkService).toHaveBeenCalledWith(81, 'deactivate');
+  expect(document.body.textContent).not.toContain('Причина отключения —');
+  await act(async () => {
+    const input = document.querySelector('.code-input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '123456');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click('Подтвердить');
+  expect(confirmService).toHaveBeenCalledWith('ticket', '123456');
+  expect(document.body.textContent).toContain('Причина отключения — Больше не нужна.');
+});
+
 test('a status does not extend the limit and a late reply cannot change the chat', async () => {
   jest.useFakeTimers();
   const finish = delayedReply();

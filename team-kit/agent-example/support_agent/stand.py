@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import os
 from decimal import Decimal, DecimalException
 from time import monotonic, time
@@ -43,8 +44,10 @@ def lookup_status(intent: int) -> str:
     return "Ищу в базе знаний…" if intent in KB_TOPICS else PROFILE_INTENTS[intent]
 
 
-def kb_search_text(context: dict) -> str:
+def kb_search_text(context: dict, intent: int) -> str:
     question = context["message"]
+    if intent == 10 and re.fullmatch(r"(?:а (?:если )?)?(?:во?|на) [а-яё-]+(?: [а-яё-]+){0,2}[?.!]?", question, re.I):
+        return question
     if len(question.split()) <= 4:
         previous = last_user_message(context["history"])
         if previous and previous.casefold() != question.casefold():
@@ -79,7 +82,7 @@ def index_after_response(index: KnowledgeIndex, scope: str, intent: int, query: 
 async def lookup(
     client: httpx.AsyncClient, intent: int, request: str, context: dict,
     authorization: str, deadline: float, *, kb_index: KnowledgeIndex | None = None,
-    background: BackgroundTasks | None = None,
+    background: BackgroundTasks | None = None, last_charge: bool = False,
 ) -> dict:
     headers = {"Authorization": authorization}
     question = context["message"]
@@ -95,7 +98,7 @@ async def lookup(
             if in_kb:
                 scope = cache_scope(authorization) if kb_index is not None else None
                 generation = kb_index.generation if scope is not None else 0
-                query = kb_search_text(context)
+                query = kb_search_text(context, intent)
                 if len(query) > 500 or "[скрыто]" in query:
                     scope = None
                 if scope is not None:
@@ -120,7 +123,7 @@ async def lookup(
                 background.add_task(index_after_response, kb_index, scope, intent, query, sources, generation)
             logger.info("kb source=stand intent=%d ms=%.1f", intent, (monotonic() - started) * 1000)
             return kb_card(sources, question, intent, query=query)
-        return profile_event(intent, response.json(parse_float=Decimal), request, question)
+        return profile_event(intent, response.json(parse_float=Decimal), request, question, last_charge=last_charge)
     except httpx.HTTPStatusError as exc:
         logger.warning("stand path=%s http_status=%s", path, exc.response.status_code)
         if exc.response.status_code in (401, 403) and kb_index is not None:

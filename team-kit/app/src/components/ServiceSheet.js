@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { getProfile, checkService, confirmService, phoneUrl } from '../stand';
 
+const DEACTIVATION_REASONS = {
+  unused: 'Больше не нужна',
+  price: 'Не устраивает стоимость',
+  unexpected: 'Подключена по ошибке',
+  other: 'Другая причина',
+  skip: 'Не хочу указывать',
+};
+
 // Подтверждение действия с услугой: цена и условия → нажатие абонента → SMS-код → готово.
 // Это единственное место, где приложение меняет услуги на стенде. Агент сюда не ходит:
 // он только присылает кнопку { kind: 'service', service_id, action }.
@@ -10,6 +18,7 @@ export default function ServiceSheet({ button, onDone, onClose }) {
   const [action, setAction] = useState(button.action);
   const [query, setQuery] = useState(null);
   const [code, setCode] = useState('');
+  const [reason, setReason] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -28,8 +37,13 @@ export default function ServiceSheet({ button, onDone, onClose }) {
   }, [button]);
 
   const verb = action === 'deactivate' ? 'Отключить' : 'Подключить';
+  const deactivating = action === 'deactivate';
+  const canDeactivate = item?.is_active === true && item?.can_deactivate === true;
+  const requiresReason = deactivating && canDeactivate;
+  const canSend = Boolean(item && (!deactivating || (canDeactivate && reason)));
 
   const send = async () => {
+    if (!canSend || step !== 'confirm') return;
     setError('');
     setStep('sending');
     try {
@@ -49,7 +63,7 @@ export default function ServiceSheet({ button, onDone, onClose }) {
     setStep('confirming');
     try {
       const r = await confirmService(query.query_id, code.trim());
-      onDone(r);
+      onDone(r, deactivating && reason !== 'skip' ? DEACTIVATION_REASONS[reason] : undefined);
     } catch (e) {
       setError(e.message);
       // Код истёк, попытки кончились, запрос не найден — нужен новый код.
@@ -71,13 +85,26 @@ export default function ServiceSheet({ button, onDone, onClose }) {
               <>
                 <div className="sheet-kv"><span>Стоимость</span><b>{action === 'deactivate' ? 'бесплатно' : price}</b></div>
                 <div className="sheet-note">{item.conditions}</div>
-                <div className="sheet-note">Мы отправим SMS с кодом подтверждения на ваш номер.</div>
+                {requiresReason && (
+                  <label className="fld">
+                    <span>Почему хотите отключить услугу?</span>
+                    <select value={reason} onChange={(e) => setReason(e.target.value)} disabled={step === 'sending'}>
+                      <option value="" disabled>Выберите причину</option>
+                      {Object.entries(DEACTIVATION_REASONS).map(([value, label]) => (
+                        <option key={value} value={value}>{label}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {deactivating && !canDeactivate
+                  ? <div className="sheet-note">Эту услугу сейчас нельзя отключить самостоятельно.</div>
+                  : <div className="sheet-note">Мы отправим SMS с кодом подтверждения на ваш номер.</div>}
               </>
             )}
             {error && <div className="form-err">{error}</div>}
             <div className="sheet-btns">
               {item && (
-                <button className="btn-fill" disabled={step === 'sending'} onClick={send}>
+                <button className="btn-fill" disabled={step === 'sending' || !canSend} onClick={send}>
                   {step === 'sending' ? 'Отправляем код…' : verb}
                 </button>
               )}

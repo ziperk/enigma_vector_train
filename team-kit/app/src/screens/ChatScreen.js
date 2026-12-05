@@ -139,7 +139,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
         } else if (ev.type === 'card') {
           closeSteps();
           answered = true;
-          push({ role: 'assistant', card: { title: ev.title, rows: ev.rows || [] }, buttons: ev.buttons, dialogue_state: ev.dialogue_state });
+          push({ role: 'assistant', card: { followUp: ev.follow_up, title: ev.title, rows: ev.rows || [] }, buttons: ev.buttons, dialogue_state: ev.dialogue_state });
         } else if (ev.type === 'handoff') {
           closeSteps();
           awaitingHandoff = true;
@@ -194,9 +194,10 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     }
   };
 
-  const onServiceDone = (r) => {
+  const onServiceDone = (r, reason) => {
     setSheet(null);
-    push({ role: 'assistant', system: true, text: `✅ ${r.message}` });
+    push({ role: 'assistant', system: true,
+      text: `✅ ${r.message}${reason ? `\nПричина отключения — ${reason}.` : ''}` });
     onProfileChanged?.();
   };
 
@@ -261,6 +262,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
                     {m.card.rows.map((r, i) => (
                       <div key={i} className="kv-row"><span>{r.label}</span><b>{r.value}</b></div>
                     ))}
+                    {m.card.followUp && <p className="kv-follow-up">{m.card.followUp}</p>}
                   </div>
                 ) : formatText(m.text)}
                 {m.classification && (
