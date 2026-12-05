@@ -164,7 +164,8 @@ class DialogueStateTests(unittest.TestCase):
         self.assertEqual(len(first["rows"]), 3)
         second = self.turn(history, "за звонок", ("motif", 4, "clarify"), act="unanswered")
         self.assertEqual(second["rows"], [{"label": "Звонок", "value": "13,00 ₽"}])
-        self.assertNotEqual(second["follow_up"], first["follow_up"])
+        self.assertEqual(second["follow_up"], first["follow_up"])
+        self.assertEqual(first["follow_up"], "Если хотите оспорить списание, позовите оператора.")
 
     def test_same_profile_facts_remain_available_on_followup(self):
         history = []

@@ -181,7 +181,7 @@ def _plan(event):
             if event.get("collapsible_sources") and event.get("rows"):
                 plan["раздел_справки"] = _public_hint(event["rows"][0]["label"])[:140]
     follow_up = event.get("follow_up") or (pending if fact else None)
-    if follow_up:
+    if follow_up and (kind != "card" or intent != 4):
         fields.append("follow_up")
         plan["следующий_шаг"] = _public_hint(follow_up)
     plan["поля"] = fields

@@ -32,7 +32,7 @@ def ask_for_request(state: dict | None) -> dict:
     if state:
         intent = state["active_intent"]
         event = clarification(state.get("pending_question") or TOPIC_QUESTIONS[intent], intent)
-        route = Classification(topic="motif", intent_id=intent, decision="clarify")
+        route = Classification.motif(intent, "clarify")
     else:
         event = CLARIFY
         route = Classification(topic="unclear", intent_id=0, decision="clarify")
@@ -73,21 +73,23 @@ async def plan_turn(subscriber: SubscriberMessage, request: str, history: list[d
         yield ask_for_request(state)
         return
     text = " ".join(subscriber.text.split())
-    status_service = service_status_name(text) if not subscriber.filtered else None
-    selection = selected_read_topic(text, context) if not subscriber.filtered else None
-    if selection:
-        route = selection
-    elif not subscriber.filtered and text == LAST_PAYMENT_REQUEST:
-        route = Classification(topic="motif", intent_id=5, decision="self")
-    elif not subscriber.filtered and TOP_UP_REQUEST.fullmatch(text):
-        route = Classification(topic="motif", intent_id=TOP_UP_INTENT, decision="self")
-    elif not subscriber.filtered and (CONNECTED_SERVICES_REQUEST.fullmatch(text) or status_service):
-        route = Classification(topic="motif", intent_id=CONNECTED_SERVICES_INTENT, decision="self")
-    elif not subscriber.filtered and ACTIVATION_CATALOGUE.fullmatch(text):
-        route = Classification(topic="motif", intent_id=14, decision="clarify")
-    elif not subscriber.filtered and DEACTIVATION_CATALOGUE.fullmatch(text):
-        route = Classification(topic="motif", intent_id=9, decision="clarify")
-    else:
+    status_service = selection = route = None
+    if not subscriber.filtered:
+        status_service = service_status_name(text)
+        selection = selected_read_topic(text, context)
+        if selection:
+            route = selection
+        elif text == LAST_PAYMENT_REQUEST:
+            route = Classification.motif(5)
+        elif TOP_UP_REQUEST.fullmatch(text):
+            route = Classification.motif(TOP_UP_INTENT)
+        elif CONNECTED_SERVICES_REQUEST.fullmatch(text) or status_service:
+            route = Classification.motif(CONNECTED_SERVICES_INTENT)
+        elif ACTIVATION_CATALOGUE.fullmatch(text):
+            route = Classification.motif(14, "clarify")
+        elif DEACTIVATION_CATALOGUE.fullmatch(text):
+            route = Classification.motif(9, "clarify")
+    if route is None:
         try:
             route = await classify(model_client, context)
         except ClassificationUnavailable:
@@ -96,13 +98,13 @@ async def plan_turn(subscriber: SubscriberMessage, request: str, history: list[d
     retiring_number = requests_number_retirement(subscriber.text, state)
     period = charge_period(subscriber.text, state, history) if not subscriber.filtered else None
     if retiring_number:
-        route = Classification(topic="motif", intent_id=6, decision="handoff")
+        route = Classification.motif(6, "handoff")
     elif period:
-        route = Classification(topic="motif", intent_id=12, decision="self")
+        route = Classification.motif(12)
     elif not subscriber.filtered and state and state["active_intent"] == 4 and SHORT_CHARGE.fullmatch(subscriber.text):
-        route = Classification(topic="motif", intent_id=4, decision="self")
+        route = Classification.motif(4)
     elif not subscriber.filtered and not status_service and requests_promised_payment(subscriber.text):
-        route = Classification(topic="motif", intent_id=14, decision="self")
+        route = Classification.motif(14)
     if route is None:
         if state and state.get("alternative_intent"):
             yield ask_for_request(state)
@@ -125,7 +127,7 @@ async def plan_turn(subscriber: SubscriberMessage, request: str, history: list[d
     if (route.topic == "motif" and route.intent_id == 10 and route.decision == "clarify"
             and not subscriber.filtered and (not state or state.get("pending_question") in (None, TOPIC_QUESTIONS[10]))
             and explicit_places(context["message"])):
-        route = Classification(topic="motif", intent_id=10, decision="self")
+        route = Classification.motif(10)
     route = known_boundary(route, subscriber.text) if not subscriber.filtered else route
     event = direct_reply(route, subscriber.text, context["message"], state,
                          mentions_phone=refers_to_phone(request, history, has_charge_period=bool(period)),

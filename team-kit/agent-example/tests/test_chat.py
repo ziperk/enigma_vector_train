@@ -711,6 +711,20 @@ class ChatTests(unittest.TestCase):
                     self.assertEqual(button["service_id"], 81 if intent == 9 else 1740)
                     self.assertEqual(button["action"], "deactivate" if intent == 9 else "activate")
 
+    def test_charge_card_groups_undated_rows_and_keeps_dated_operations(self):
+        self.route = ("motif", 4, "self")
+        fee = {"type": "fee", "price": "313"}
+        self.profile = httpx.Response(200, json={"detalization": {"operations": [
+            fee, {"type": "call", "price": "13"}, fee,
+            {**fee, "date": "20.10.2026"}, {**fee, "date": "20.11.2026"},
+        ]}})
+        self.assertEqual(self.ask("За что списали деньги?")["rows"], [
+            {"label": "Плата за услугу или тариф (×2, без дат)", "value": "313,00 ₽"},
+            {"label": "Звонок", "value": "13,00 ₽"},
+            {"label": "Плата за услугу или тариф · 20.10.2026", "value": "313,00 ₽"},
+            {"label": "Плата за услугу или тариф · 20.11.2026", "value": "313,00 ₽"},
+        ])
+
     def test_return_and_service_permissions(self):
         self.route = ("motif", 4, "self")
         self.assertEqual(self.ask("Верните деньги за подписку")["type"], "handoff")

@@ -14,11 +14,18 @@ from ..input_guard import HIDDEN, HIDDEN_PHONE, SubscriberMessage, redact_chat_t
 BATCH_MAX_INTENT = 15
 
 
+Decision = Literal["self", "clarify", "handoff"]
+
+
 class Classification(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     topic: Literal["motif", "off_topic", "unclear"]
     intent_id: int = Field(ge=0, le=len(TOPIC_NAMES) - 1)
-    decision: Literal["self", "clarify", "handoff"]
+    decision: Decision
+
+    @classmethod
+    def motif(cls, intent_id: int, decision: Decision = "self"):
+        return cls(topic="motif", intent_id=intent_id, decision=decision)
 
 
 class BatchClassification(Classification):
