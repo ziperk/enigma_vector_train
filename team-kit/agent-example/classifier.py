@@ -4,7 +4,7 @@ import asyncio
 import logging
 import os
 from collections.abc import Mapping
-from time import monotonic
+from time import monotonic, time
 
 import httpx
 
@@ -59,7 +59,8 @@ def _retryable_status(status: int) -> bool:
 
 
 async def _predict_with_retries(client: httpx.AsyncClient, provider: ModelProvider, context: dict,
-                                deadline: float, min_confidence: float | None) -> tuple[Classification | None, str]:
+                                deadline: float, min_confidence: float | None,
+                                attempts: list[dict] | None) -> tuple[Classification | None, str, dict | None]:
     reason = "none"
     for attempt in range(1, PROVIDER_ATTEMPTS + 1):
         start = monotonic()
@@ -69,6 +70,9 @@ async def _predict_with_retries(client: httpx.AsyncClient, provider: ModelProvid
         usage = {}
         result = None
         retryable = False
+        record = None
+        http_status = None
+        started_at = time() if attempts is not None else None
         try:
             result = await asyncio.wait_for(
                 provider.predict(client, context, usage, min_confidence=min_confidence, retry_connect=False),
@@ -78,6 +82,7 @@ async def _predict_with_retries(client: httpx.AsyncClient, provider: ModelProvid
                 result = None
                 raise TimeoutError
         except asyncio.CancelledError:
+            reason = "cancelled"
             logger.info("classification attempt=%s cancelled=True ms=%.1f attempt_number=%s/%s",
                         provider.source, (monotonic() - start) * 1000, attempt, PROVIDER_ATTEMPTS)
             raise
@@ -98,28 +103,43 @@ async def _predict_with_retries(client: httpx.AsyncClient, provider: ModelProvid
             reason = "low_confidence"
         except (ValueError, KeyError, IndexError, TypeError, RecursionError):
             reason = "invalid_response"
+        finally:
+            if attempts is not None:
+                record = {
+                    "provider": provider.source, "model": provider.model, "attempt": attempt,
+                    "status": "ok" if result is not None else reason, "winner": False,
+                    "elapsed_ms": (monotonic() - start) * 1000, "usage": usage,
+                    "http_status": http_status, "started_at": started_at,
+                }
+                attempts.append(record)
         logger.info("classification attempt=%s success=%s reason=%s ms=%.1f "
                     "prompt_tokens=%s completion_tokens=%s cost=%s attempt_number=%s/%s",
                     provider.source, result is not None, reason, (monotonic() - start) * 1000,
                     usage.get("prompt_tokens"), usage.get("completion_tokens"), usage.get("cost"),
                     attempt, PROVIDER_ATTEMPTS)
         if result is not None:
-            return result, reason
+            return result, reason, record
         delay = CHAT_RETRY_DELAY * 2 ** (attempt - 1)
         if not retryable or attempt == PROVIDER_ATTEMPTS or monotonic() + delay >= deadline:
             break
         await asyncio.sleep(delay)
-    return None, reason
+    return None, reason, None
 
 
 async def classify(client: httpx.AsyncClient, context: dict, *, deadline: float | None = None) -> Classification:
-    """Выбрать маршрут чата, оставив резерв времени для обработки запроса."""
     primary = primary_provider()
-    fallback = fallback_provider(primary)
+    return await classify_with_providers(client, context, primary, fallback_provider(primary),
+                                         deadline=deadline, attempts=None)
+
+
+async def classify_with_providers(client: httpx.AsyncClient, context: dict, primary: ModelProvider,
+                                  fallback: ModelProvider | None, *, deadline: float | None,
+                                  attempts: list[dict] | None) -> Classification:
+    """Общий маршрут чата и сравнительного прогона. Deadline включает резерв для обработчика."""
     cutoff = (deadline if deadline is not None else monotonic() + CHAT_TIMEOUT) - HANDLER_RESERVE
     threshold = _min_confidence() if fallback is not None else None
     async with asyncio.TaskGroup() as group:
-        first = group.create_task(_predict_with_retries(client, primary, context, cutoff, threshold))
+        first = group.create_task(_predict_with_retries(client, primary, context, cutoff, threshold, attempts))
         pending = {first: primary}
         backup_reason = "none"
         if fallback is not None:
@@ -127,7 +147,7 @@ async def classify(client: httpx.AsyncClient, context: dict, *, deadline: float 
             if not first.done() or first.result()[0] is None:
                 backup_reason = first.result()[1] if first.done() else "slow_primary"
                 if monotonic() < cutoff:
-                    backup = group.create_task(_predict_with_retries(client, fallback, context, cutoff, None))
+                    backup = group.create_task(_predict_with_retries(client, fallback, context, cutoff, None, attempts))
                     pending[backup] = fallback
 
         while pending:
@@ -137,8 +157,10 @@ async def classify(client: httpx.AsyncClient, context: dict, *, deadline: float 
                 if task not in done:
                     continue
                 provider = pending.pop(task)
-                route, reason = task.result()
+                route, reason, record = task.result()
                 if route is not None:
+                    if record is not None:
+                        record["winner"] = True
                     for other in pending:
                         other.cancel()
                     logger.info("classification source=%s reason=%s", provider.source,

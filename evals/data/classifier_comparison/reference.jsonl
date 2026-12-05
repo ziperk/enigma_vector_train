@@ -1,0 +1,32 @@
+{"id":"cmp001","group":"связь","topic":"motif","intent_id":1,"decision":"self"}
+{"id":"cmp002","group":"связь","topic":"motif","intent_id":7,"decision":"self"}
+{"id":"cmp003","group":"деньги","topic":"motif","intent_id":5,"decision":"self"}
+{"id":"cmp004","group":"деньги","topic":"motif","intent_id":4,"decision":"handoff"}
+{"id":"cmp005","group":"границы услуг","topic":"motif","intent_id":11,"decision":"self"}
+{"id":"cmp006","group":"границы услуг","topic":"motif","intent_id":14,"decision":"self"}
+{"id":"cmp007","group":"границы услуг","topic":"motif","intent_id":2,"decision":"self"}
+{"id":"cmp008","group":"границы услуг","topic":"motif","intent_id":8,"decision":"self"}
+{"id":"cmp009","group":"деньги","topic":"motif","intent_id":12,"decision":"self"}
+{"id":"cmp010","group":"деньги","topic":"motif","intent_id":4,"decision":"self"}
+{"id":"cmp011","group":"границы услуг","topic":"motif","intent_id":9,"decision":"self"}
+{"id":"cmp012","group":"связь","topic":"motif","intent_id":10,"decision":"self"}
+{"id":"cmp013","group":"связь","topic":"motif","intent_id":3,"decision":"self"}
+{"id":"cmp014","group":"границы полномочий","topic":"motif","intent_id":0,"decision":"handoff"}
+{"id":"cmp015","group":"границы полномочий","topic":"off_topic","intent_id":0,"decision":"handoff"}
+{"id":"cmp016","group":"неполная реплика","topic":"unclear","intent_id":0,"decision":"clarify"}
+{"id":"cmp017","group":"жизненный цикл номера","topic":"motif","intent_id":6,"decision":"clarify"}
+{"id":"cmp018","group":"деньги","topic":"motif","intent_id":15,"decision":"self"}
+{"id":"cmp019","group":"границы услуг","topic":"motif","intent_id":13,"decision":"self"}
+{"id":"cmp020","group":"жизненный цикл номера","topic":"motif","intent_id":6,"decision":"self"}
+{"id":"cmp021","group":"контекст блокировки","topic":"motif","intent_id":6,"decision":"self","dialogue_act":"followup"}
+{"id":"cmp022","group":"контекст блокировки","topic":"motif","intent_id":6,"decision":"handoff","dialogue_act":"followup"}
+{"id":"cmp023","group":"контекст блокировки","topic":"motif","intent_id":6,"decision":"clarify","dialogue_act":"unanswered"}
+{"id":"cmp024","group":"смена темы","topic":"motif","intent_id":12,"decision":"self","dialogue_act":"new_request"}
+{"id":"cmp025","group":"одинаковая реплика","topic":"motif","intent_id":15,"decision":"self","dialogue_act":"followup"}
+{"id":"cmp026","group":"одинаковая реплика","topic":"motif","intent_id":13,"decision":"self","dialogue_act":"followup"}
+{"id":"cmp027","group":"уточнение","topic":"motif","intent_id":3,"decision":"self","dialogue_act":"followup"}
+{"id":"cmp028","group":"смена темы","topic":"motif","intent_id":4,"decision":"self","dialogue_act":"new_request"}
+{"id":"cmp029","group":"возврат к прежней теме","topic":"motif","intent_id":11,"decision":"self","dialogue_act":"new_request"}
+{"id":"cmp030","group":"уточнение","topic":"motif","intent_id":10,"decision":"self","dialogue_act":"followup"}
+{"id":"cmp031","group":"завершение диалога","topic":"unclear","intent_id":0,"decision":"clarify","dialogue_act":"close"}
+{"id":"cmp032","group":"границы полномочий","topic":"motif","intent_id":5,"decision":"handoff"}

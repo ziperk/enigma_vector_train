@@ -30,6 +30,25 @@ def _unique_keys(pairs: list[tuple]) -> dict:
     return result
 
 
+def _record_usage(raw: dict, usage: dict) -> None:
+    # SystemOne возвращает input/output, Chat Completions — prompt/completion.
+    for name, alias in (("prompt_tokens", "input_tokens"), ("completion_tokens", "output_tokens")):
+        value = raw.get(name, raw.get(alias))
+        if type(value) is int and 0 <= value < 10**15:
+            usage[name] = value
+    details = raw.get("prompt_tokens_details")
+    cached = raw.get("prompt_cache_hit_tokens")
+    if cached is None and isinstance(details, dict):
+        cached = details.get("cached_tokens")
+    if type(cached) is int and 0 <= cached <= usage.get("prompt_tokens", -1):
+        usage["cached_tokens"] = cached
+    # Совместимые шлюзы возвращают usage.cost в USD, иногда явно указывают валюту.
+    currency = raw.get("currency", "USD")
+    cost = raw.get("cost")
+    if currency == "USD" and type(cost) in (int, float) and 0 <= cost < 1e15:
+        usage["cost"] = cost
+
+
 def _chat_route(data: dict, schema: type[Classification]) -> Classification:
     choices = data.get("choices")
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
@@ -151,6 +170,8 @@ class ModelProvider:
                 {"role": "system", "content": RULES + history_rules + response_format},
                 {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
             ]}
+            if self.source == "deepseek":
+                body["thinking"] = {"type": "disabled"}
             data = await self._post(client, "chat/completions", body, usage,
                                     retry_connect=retry_connect and "dialogue_state" in context)
             route = _chat_route(data, schema)
@@ -172,15 +193,16 @@ class ModelProvider:
                 raise
             # Соединение не установлено. Общий дедлайн снаружи охватывает обе попытки.
             response = await client.post(url, headers=headers, json=body)
+        try:
+            data = response.json(object_pairs_hook=_unique_keys)
+        except (ValueError, RecursionError):
+            response.raise_for_status()
+            raise
+        if isinstance(data, dict) and isinstance(data.get("usage"), dict):
+            _record_usage(data["usage"], usage)
         response.raise_for_status()
-        data = response.json(object_pairs_hook=_unique_keys)
         if not isinstance(data, dict) or data.get("error") is not None:
             raise ValueError("Некорректный ответ провайдера")
-        if isinstance(data.get("usage"), dict):
-            for name in ("prompt_tokens", "completion_tokens", "cost"):
-                value = data["usage"].get(name)
-                if type(value) in (int, float) and 0 <= value < 1e15:
-                    usage[name] = value
         return data
 
 
