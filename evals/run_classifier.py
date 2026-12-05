@@ -2,7 +2,6 @@
 
 import argparse
 import asyncio
-import os
 from pathlib import Path
 import sys
 
@@ -46,9 +45,6 @@ def main(argv=None):
         print(f"Размечаю {len(messages)} сообщений. Сверка по {len(reference)} контрольным ID.", flush=True)
         predictions = asyncio.run(classify_messages(
             {record_id: text for record_id, (text,) in messages.items()},
-            base_url=os.getenv("JEV_BASE_URL", "").rstrip("/"),
-            api_key=os.getenv("JEV_API_KEY", ""),
-            model=os.getenv("JEV_MODEL", "jev-latest"),
         ))
         write_records(args.output, COLUMNS, predictions)
     except ExceptionGroup as error:
