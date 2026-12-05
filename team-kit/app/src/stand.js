@@ -141,11 +141,11 @@ function refresh() {
   return refreshInFlight;
 }
 
-async function call(path, { method = 'GET', body, baseUrl = STAND_URL, signal = getSessionSignal() } = {}, retried = false) {
+async function call(path, { method = 'GET', body, baseUrl = STAND_URL, signal = getSessionSignal(), cache } = {}, retried = false) {
   if (!session) throw new StandError(401, { message: 'Нужно войти' });
   const token = session.access_token;
   const r = await fetch(`${baseUrl}${path}`, {
-    method, signal,
+    method, signal, cache,
     headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -154,14 +154,14 @@ async function call(path, { method = 'GET', body, baseUrl = STAND_URL, signal = 
   if (r.status === 401 && data.code === 10121 && !retried) {
     if (session.access_token === token) await refresh();
     checkSession(signal);
-    return call(path, { method, body, baseUrl, signal }, true);
+    return call(path, { method, body, baseUrl, signal, cache }, true);
   }
   if (!r.ok) throw new StandError(r.status, data);
   return data;
 }
 
 // --- методы стенда ---
-export const getProfile = () => call('/profile');
+export const getProfile = () => call('/profile', { cache: 'no-store' });
 export const checkService = (serviceId, action) =>
   call('/services/check', { method: 'POST', body: { service_id: serviceId, action } });
 export const confirmService = (queryId, code) =>
@@ -194,6 +194,8 @@ export const handoff = async ({ summary, question, checked, intent }, signal) =>
 export const resetSubscriber = () => call('/reset', { method: 'POST' });
 // Ссылка на пополнение на нужную сумму. Платит человек на странице оплаты, не агент.
 export const createPaymentLink = (amount) => call('/payment/link', { method: 'POST', body: { amount } });
+export const getPaymentStatus = (paymentId) =>
+  call(`/payment/${encodeURIComponent(paymentId)}`, { cache: 'no-store' });
 
 // Ссылки на оплату открываются с токеном абонента во фрагменте (как «телефон абонента»): приложение добавляет его само,
 // поэтому агенту токен в ссылку вставлять не нужно.

@@ -68,7 +68,7 @@ export default function ServiceSheet({ button, onConfirm, onDone, onClose }) {
     setError('');
     setStep('confirming');
     try {
-      const r = await onConfirm(query.query_id, code.trim());
+      const r = await onConfirm(query.query_id, code.trim(), action);
       if (r) onDone(r, deactivating && reason !== 'skip' ? DEACTIVATION_REASONS[reason] : undefined);
     } catch (e) {
       setError(e.message);
