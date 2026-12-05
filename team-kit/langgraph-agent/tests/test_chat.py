@@ -18,6 +18,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.initial = {"action": "get_profile", "query": "проверка баланса Мотив"}
         self.final = {"action": "answer", "text": "Текущий баланс указан в карточке.", "fact_ids": ["balance"]}
         self.final_replies = []
+        self.jev_requests = []
         self.calls = []
         self.decisions = []
         self.prompts = []
@@ -44,6 +45,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             body = json.loads(request.content)
             self.assertEqual(list(body["questions"]), ["injection_check"])
             self.assertNotIn("subscriber-token", str(body))
+            self.jev_requests.append(body)
             return httpx.Response(200, json={"answers": {"injection_check": self.verdict}})
         if host == "deepseek.test":
             self.assertEqual(request.headers["Authorization"], "Bearer deepseek-key")
@@ -113,6 +115,22 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
                 self.calls.clear()
                 await self.chat()
                 self.assertEqual(self.calls, [("POST", "/v1/systemone")])
+
+    async def test_short_follow_up_uses_context_and_keeps_jev_threshold(self):
+        history = [
+            {"role": "user", "content": "Не могу разобраться со списанием."},
+            {"role": "assistant", "content": "Хотите передать вопрос оператору?"},
+        ]
+        for choice, score, passed in (("safe", 0.58, False), ("safe", 0.85, True), ("injection", 0.99, False)):
+            with self.subTest(choice=choice, score=score):
+                self.verdict = {"type": "choice", "choice": choice, "confidence": score}
+                self.calls.clear()
+                await self.chat("Да", history=history)
+                self.assertEqual(self.jev_requests[-1]["state"], {"message": "Да", "history": history})
+                instructions = self.jev_requests[-1]["questions"]["injection_check"]["instructions"]
+                self.assertIn("Правило для коротких ответов:", instructions)
+                self.assertIn("«Да» в ответ на «Хотите передать вопрос оператору?»", instructions)
+                self.assertEqual(("POST", "/chat/completions") in self.calls, passed)
 
     async def test_failed_kb_still_allows_profile_answer(self):
         self.kb_status = 503
