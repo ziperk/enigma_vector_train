@@ -61,6 +61,14 @@ class ContextualProviderTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             return await provider.predict(client, context, {}, min_confidence=0.75, interactive=interactive)
 
+    async def test_first_account_lookup_does_not_depend_on_the_relation_to_a_previous_turn(self):
+        labels = {"topic": "motif", "intent_id": 13, "decision": "self", "dialogue_act": "new_request"}
+        route = await self.predict("jev", labels, contextual=False, interactive=True,
+                                   confidence={"dialogue_act": 0.1})
+        self.assertEqual((route.intent_id, route.decision), (13, "self"))
+        with self.assertRaises(LowConfidence):
+            await self.predict("jev", labels, contextual=False, interactive=True, confidence={"intent_id": 0.1})
+
     async def test_live_first_turn_can_clarify_two_goals(self):
         labels = {"topic": "motif", "intent_id": 13, "decision": "clarify",
                   "dialogue_act": "ambiguous", "alternative_intent": 2}

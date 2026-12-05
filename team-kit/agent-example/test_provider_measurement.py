@@ -10,6 +10,8 @@ from unittest.mock import patch
 import httpx
 
 from classifier import FlashBudget, ClassificationUnavailable, classify_with_providers, handler_reserve
+from support_agent.classification_prompt import model_context
+from support_agent.dialogue import choice_question
 from support_agent.model_providers import ModelProvider
 from test_jev_fixtures import jev_choices
 
@@ -26,6 +28,44 @@ def completion(usage):
 
 
 class ProviderMeasurementTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_confirmed_read_choices_can_replace_two_failed_classifiers(self):
+        async def route_with_choice(first, second, focus):
+            question = choice_question(first, second)
+            menu = {"role": "assistant", "content": question,
+                    "dialogue_state": {"active_intent": first, "alternative_intent": second, "pending_question": question}}
+            history = [{"role": "user", "content": "Расскажите о связи в Армении и проверьте остаток минут."}, menu,
+                       {"role": "user", "content": "Ещё раз покажите варианты."}, menu]
+            context = model_context("Интересует именно этот вариант", history)
+            attempts = []
+
+            def respond(request):
+                if "focus" in json.loads(request.content).get("questions", {}):
+                    return httpx.Response(200, json={"answers": {"focus": {
+                        "type": "choice", "choice": focus, "confidence": 0.94,
+                    }}})
+                return httpx.Response(400, json={"error": {"code": "model_not_found"}})
+
+            async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+                try:
+                    return await classify_with_providers(client, context, JEV, DEEPSEEK, attempts=attempts,
+                                                         interactive=True, deadline=monotonic() + 6)
+                finally:
+                    failed = {a["provider"] for a in attempts if a["status"] == "provider_error"}
+                    self.assertEqual(failed, {"jev", "deepseek"})
+
+        for selected in (10, 13):
+            route = await route_with_choice(13, 10, str(selected))
+            self.assertEqual((route.intent_id, route.decision, route.dialogue_act), (selected, "self", "followup"))
+            if selected == 10:
+                self.assertEqual(route.reference_turn, 2)
+
+        for selected in (6, 9, 14):
+            with self.subTest(selected=selected), self.assertRaises(ClassificationUnavailable):
+                await route_with_choice(13, selected, str(selected))
+        for invalid in ("none", "2"):
+            with self.subTest(focus=invalid), self.assertRaises(ClassificationUnavailable):
+                await route_with_choice(13, 10, invalid)
+
     async def test_focus_check_can_clarify_a_profile_response_and_records_its_own_usage(self):
         context = {"message": "А для другого устройства?", "history": [{"role": "user", "content": "Мой тариф?"}],
                    "dialogue_state": {"active_intent": 2}}

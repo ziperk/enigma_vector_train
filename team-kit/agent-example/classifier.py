@@ -251,7 +251,7 @@ async def classify_with_providers(client: httpx.AsyncClient, context: dict, prim
                                 backup_reason if provider is fallback else reason)
                     return route
         if focus_check is not None:
-            if focus_check.done() and (clarification := focus_clarification(focus_check.result(), context["dialogue_state"])):
+            if focus_check.done() and (clarification := focus_clarification(focus_check.result(), context)):
                 return clarification
             focus_check.cancel()
     logger.info("classification source=none reason=%s", reason)

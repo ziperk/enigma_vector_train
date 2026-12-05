@@ -12,7 +12,8 @@ from .classification_prompt import (
     CRITERIA, HISTORY_RULES, INTENTS, JEV_CHECKS, JEV_GOALS, JEV_QUESTIONS, RULES, TRUST_RULES,
     Classification, ContextualClassification,
 )
-from .dialogue import READ_OFFERS, TOPIC_NAMES
+from .conversation import READ_TOPIC_IDS, selected_read_topic
+from .dialogue import READ_OFFERS, TOPIC_NAMES, choice_question
 from .knowledge import KB_TOPICS
 
 
@@ -132,8 +133,16 @@ def apply_focus(route: Classification, focus: int | None, state: dict) -> Classi
     return route
 
 
-def focus_clarification(focus: int | None, state: dict) -> Classification | None:
+def focus_clarification(focus: int | None, context: dict) -> Classification | None:
+    state = context["dialogue_state"]
     previous = state["active_intent"]
+    second = state.get("alternative_intent")
+    if second is not None:
+        if (previous != second and focus in (previous, second) and focus in READ_TOPIC_IDS
+                and state.get("pending_question") == choice_question(previous, second)):
+            # Используем тот же маршрут и исходный вопрос, что при нажатии кнопки выбора.
+            return selected_read_topic(TOPIC_NAMES[focus], context)
+        return None
     if focus in KB_TOPICS and previous in _ACCOUNT_FACTS and focus != previous:
         return ContextualClassification(topic="motif", intent_id=previous, decision="clarify",
                                         dialogue_act="ambiguous", alternative_intent=focus)
@@ -214,10 +223,13 @@ def _check_confidence(route: Classification, answers: dict, threshold: float, de
                 and route.intent_id and route.alternative_intent and route.alternative_intent != route.intent_id):
             # Для выбора между темами клиенту показываем только два пункта каталога.
             return
-        # Уточнение и поправка внутри одной предметной области выбирают один обработчик.
-        same_lookup = (route.topic == "motif" and route.decision == "self" and route.intent_id == previous_intent
-                       and route.dialogue_act in ("followup", "correction"))
-        if not same_lookup:
+        # У первого запроса к профилю нет прежней темы, с которой его можно перепутать.
+        # В обоих случаях проверяем уверенность в теме, классе и решении.
+        first_lookup = previous_intent is None and route.intent_id in _ACCOUNT_FACTS
+        same_lookup = route.intent_id == previous_intent and route.dialogue_act != "new_request"
+        resolved_lookup = (route.topic == "motif" and route.decision == "self" and (first_lookup or same_lookup)
+                           and route.dialogue_act in ("new_request", "followup", "correction"))
+        if not resolved_lookup:
             fields.append("dialogue_act")
     if route.topic == "motif":
         fields.append(decision_field)
