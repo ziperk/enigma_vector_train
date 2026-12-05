@@ -343,6 +343,36 @@ class ChatTests(unittest.TestCase):
                 expected = ["/v1/systemone", "/v1/chat/completions", "/profile"] if failed_primary else ["/v1/systemone", "/profile"]
                 self.assertEqual(self.calls, expected)
 
+    def test_top_up_opens_the_payment_form(self):
+        for request, amount in (
+            ("Пополнение баланса", None),
+            ("Пополни счёт на 500,50 ₽", 500.50),
+            ("Пополнить баланс на 20000 рублей", None),
+        ):
+            with self.subTest(request=request):
+                event = self.read_events(request, history=[])[-1]
+                self.assertEqual(event["classification"], {"topic": "motif", "intent_id": 17, "decision": "self"})
+                self.assertEqual(event["dialogue_state"], {"active_intent": 17})
+                self.assertEqual(len(event["buttons"]), 1)
+                self.assertEqual(event["buttons"][0]["kind"], "topup")
+                self.assertEqual(event["buttons"][0].get("amount"), amount)
+        self.assertEqual(self.calls, [])
+
+    def test_top_up_can_be_classified_by_both_models(self):
+        self.enable_backup()
+        self.route = ("motif", 17, "self")
+        self.backup["intent_id"] = 17
+        for failed_primary in (False, True):
+            with self.subTest(failed_primary=failed_primary):
+                self.calls.clear()
+                self.timeout = failed_primary
+                history = [{"role": "assistant", "content": "Пополнение баланса", "dialogue_state": {"active_intent": 17}}]
+                event = self.read_events("Хочу положить деньги на свой номер", history=history)[-1]
+                self.assertEqual(event["classification"]["intent_id"], 17)
+                self.assertEqual(event["buttons"], [{"kind": "topup", "label": "Пополнить баланс"}])
+                expected = ["/v1/systemone", "/v1/chat/completions"] if failed_primary else ["/v1/systemone"]
+                self.assertEqual(self.calls, expected)
+
     def test_tariff(self):
         self.route = ("motif", 2, "self")
         self.profile = httpx.Response(200, json={

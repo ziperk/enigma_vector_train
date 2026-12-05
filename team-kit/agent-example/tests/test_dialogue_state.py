@@ -461,7 +461,7 @@ class DialogueStateTests(unittest.TestCase):
         self.assert_pending_block(event)
 
     def test_turn_validation_limits_state_to_assistant_and_known_intents(self):
-        for role, intent in [("user", 6), ("assistant", 17), ("assistant", "6")]:
+        for role, intent in [("user", 6), ("assistant", 18), ("assistant", "6")]:
             with self.subTest(role=role, intent=intent):
                 turn = {"role": role, "content": "Предыдущая реплика", "dialogue_state": {"active_intent": intent}}
                 response = self.client.post("/chat", json={"history": [turn], "message": "Что дальше?"})

@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..dialogue.state import CONNECTED_SERVICES_INTENT, conversation_window, turn_state
+from ..dialogue.state import CONNECTED_SERVICES_INTENT, TOP_UP_INTENT, TOPIC_NAMES, conversation_window, turn_state
 from ..input_guard import HIDDEN, HIDDEN_PHONE, SubscriberMessage, redact_chat_text
 
 
@@ -17,7 +17,7 @@ BATCH_MAX_INTENT = 15
 class Classification(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     topic: Literal["motif", "off_topic", "unclear"]
-    intent_id: int = Field(ge=0, le=CONNECTED_SERVICES_INTENT)
+    intent_id: int = Field(ge=0, le=len(TOPIC_NAMES) - 1)
     decision: Literal["self", "clarify", "handoff"]
 
 
@@ -27,7 +27,7 @@ class BatchClassification(Classification):
 
 class ContextualClassification(Classification):
     dialogue_act: Literal["followup", "correction", "accept_offer", "ambiguous", "unanswered", "new_request", "close"] = Field(exclude=True)
-    alternative_intent: int | None = Field(default=None, ge=1, le=CONNECTED_SERVICES_INTENT, exclude=True)
+    alternative_intent: int | None = Field(default=None, ge=1, le=len(TOPIC_NAMES) - 1, exclude=True)
     reference_turn: int = Field(default=0, ge=0, le=20, exclude=True)
 
 
@@ -60,6 +60,9 @@ INTENTS = (
     "Узнать, какие дополнительные услуги, подписки или пакеты уже подключены на своём номере. "
     "Список подключённых пакетов и услуг — одна цель. Остатки минут, SMS и трафика относятся к классу 13. "
     "Выбирай self для просмотра состава подключённых услуг.",
+    "Пополнить баланс своего номера новым платежом или узнать, как открыть форму пополнения. "
+    "Для нового платежа выбирай self. Проверка уже внесённого платежа относится к классу 5, "
+    "обещанный платёж относится к классу 14, а просмотр текущего баланса — к классу 15.",
 )
 
 # Jev выбирает цель по описанию, наружу агент возвращает числовой код справочника.
@@ -80,6 +83,7 @@ JEV_GOALS = {
     "activate_service_or_pack": (14, None, INTENTS[14]),
     "money_balance": (15, None, INTENTS[15]),
     "connected_services": (CONNECTED_SERVICES_INTENT, "self", INTENTS[CONNECTED_SERVICES_INTENT]),
+    "top_up_balance": (TOP_UP_INTENT, "self", INTENTS[TOP_UP_INTENT]),
     "unclear_goal": (0, "clarify", "Нет единственной определимой задачи: приветствие, нет описания проблемы, "
                      "общая просьба о помощи, несколько равноправных целей."),
     "unsupported_goal": (0, "handoff", "Есть определённая задача вне перечисленных услуг, в том числе перенос номера, "

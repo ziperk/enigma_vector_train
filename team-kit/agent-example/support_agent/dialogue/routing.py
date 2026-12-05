@@ -1,9 +1,10 @@
 """Правила ответа до обращения к профилю или базе знаний."""
 
 import re
+from decimal import Decimal
 
 from ..classification.prompts import Classification, last_user_message
-from .state import BLOCK_DETAILS, BLOCK_OPTIONS, BLOCK_REASON, CALLS, NO_NUMBER, OPERATOR_OFFER, TOPIC_QUESTIONS
+from .state import BLOCK_DETAILS, BLOCK_OPTIONS, BLOCK_REASON, CALLS, NO_NUMBER, OPERATOR_OFFER, TOPIC_QUESTIONS, TOP_UP_INTENT
 from ..responses.events import CLARIFY, clarification, message, operator
 from ..input_guard import HIDDEN_PHONE, PHONE
 
@@ -65,6 +66,14 @@ CONNECTED_SERVICES_REQUEST = re.compile(
     r"|подключ[её]нные (?:услуги(?: и пакеты)?|пакеты и услуги))"
     r"|(?:покажите |покажи |хочу узнать )?какие (?:услуги(?: и пакеты)?|пакеты и услуги)"
     r"(?: у меня)? подключены(?: у меня)?)"
+    r"[ .!?]*",
+    re.I,
+)
+TOP_UP_REQUEST = re.compile(
+    r"(?:(?:пожалуйста|подскажите)[, ]+)*"
+    r"(?:(?:как |хочу |нужно |можно )?пополни(?:ть|те)? (?:мой )?(?:баланс|сч[её]т)"
+    r"|пополнение (?:баланса|сч[её]та))"
+    r"(?: на (?P<amount>[0-9]{1,5}(?:[.,][0-9]{1,2})?)(?: ?(?:₽|рублей|рубля|рубль|руб\.?))?)?"
     r"[ .!?]*",
     re.I,
 )
@@ -177,6 +186,14 @@ def direct_reply(route: Classification, request: str, question: str, state: dict
 
     if intent == 0:
         return CLARIFY
+    if intent == TOP_UP_INTENT:
+        button = {"kind": "topup", "label": "Пополнить баланс"}
+        match = TOP_UP_REQUEST.fullmatch(" ".join(request.split()))
+        if match and (amount_text := match["amount"]):
+            amount = Decimal(amount_text.replace(",", "."))
+            if 1 <= amount <= 15000:
+                button["amount"] = float(amount)
+        return message("Откройте форму пополнения и подтвердите сумму перед переходом к оплате.", [button])
     if intent == 3:
         if pending == CALLS:
             return message(
