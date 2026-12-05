@@ -1,7 +1,7 @@
 """Баланс, тариф, дата списания и остатки пакетов абонента."""
 from decimal import Decimal, DecimalException
 
-from ..events import message, operator
+from ..responses.events import message, operator
 
 
 def number(value) -> Decimal | None:

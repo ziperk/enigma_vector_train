@@ -9,9 +9,10 @@ import httpx
 from fastapi.testclient import TestClient
 
 import main
-from support_agent import chat, stand
-from support_agent.classification_prompt import Classification
-from support_agent.events import KB_ERROR, LOGIN
+from support_agent import stand
+from support_agent.dialogue import chat
+from support_agent.classification.prompts import Classification
+from support_agent.responses.events import KB_ERROR, LOGIN
 
 
 QUESTION = "Работает ли мобильный интернет в роуминге в Китае?"

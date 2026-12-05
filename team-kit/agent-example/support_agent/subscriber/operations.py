@@ -1,7 +1,7 @@
 """Объяснение списаний и проверка последних платежей."""
 import re
 
-from ..events import message, operator
+from ..responses.events import message, operator
 from .account import balance, number, rubles
 from .services import available, service_button
 

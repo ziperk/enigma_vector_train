@@ -5,9 +5,9 @@ import unittest
 
 import httpx
 
-from support_agent.model_providers import LowConfidence, ModelProvider
+from support_agent.classification.providers import LowConfidence, ModelProvider
 
-from test_jev_fixtures import jev_choices
+from tests.jev_fixtures import jev_choices
 
 
 class ContextualProviderTests(unittest.IsolatedAsyncioTestCase):

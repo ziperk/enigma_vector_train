@@ -13,10 +13,10 @@ from time import monotonic, time
 import httpx
 from starlette.background import BackgroundTasks
 
-from .events import KB_ERROR, LOGIN, PROFILE_ERROR
 from .input_guard import HIDDEN, bearer_token
-from .kb_index import KnowledgeIndex
-from .knowledge import KB_TOPICS, kb_card, requested_places, validated_articles
+from .knowledge.articles import KB_TOPICS, kb_card, requested_places, validated_articles
+from .knowledge.index import KnowledgeIndex
+from .responses.events import KB_ERROR, LOGIN, PROFILE_ERROR
 from .subscriber import PROFILE_INTENTS, profile_event
 
 

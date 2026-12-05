@@ -1,7 +1,7 @@
 import unittest
 
-from support_agent.events import ACTIVATION_LIST_TITLE, avoid_repeat
-from support_agent.response_text import CARD_FOLLOWUPS, prepare_card
+from support_agent.responses.events import ACTIVATION_LIST_TITLE, avoid_repeat
+from support_agent.responses.text import CARD_FOLLOWUPS, prepare_card
 
 
 class ResponsePlanTests(unittest.TestCase):

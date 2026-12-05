@@ -35,7 +35,7 @@ def main(argv=None):
     agent_path = str(TEAM_KIT / "agent-example")
     if sys.path[0] != agent_path:
         sys.path.insert(0, agent_path)
-    from classifier import classify_messages
+    from support_agent.classification.classifier import classify_messages
     from dotenv import load_dotenv
 
     load_dotenv(TEAM_KIT / ".env")

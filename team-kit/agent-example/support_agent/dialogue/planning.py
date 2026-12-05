@@ -2,10 +2,10 @@
 
 from dataclasses import dataclass
 
-from .classification_prompt import Classification, ContextualClassification
-from .dialogue import READ_OFFERS, TOPIC_NAMES, choice_question
-from .events import CLARIFY, message
-from .knowledge import KB_TOPICS
+from ..classification.prompts import Classification, ContextualClassification
+from .state import READ_OFFERS, TOPIC_NAMES, choice_question
+from ..responses.events import CLARIFY, message
+from ..knowledge.articles import KB_TOPICS
 
 
 ACCOUNT_TOPIC_IDS = {2, 4, 5, 12, 13, 15}

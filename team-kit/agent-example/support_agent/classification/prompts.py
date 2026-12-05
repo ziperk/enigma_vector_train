@@ -7,8 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .dialogue import conversation_window, turn_state
-from .input_guard import HIDDEN, HIDDEN_PHONE, SubscriberMessage, redact_chat_text
+from ..dialogue.state import conversation_window, turn_state
+from ..input_guard import HIDDEN, HIDDEN_PHONE, SubscriberMessage, redact_chat_text
 
 
 class Classification(BaseModel):

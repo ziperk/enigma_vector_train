@@ -9,11 +9,11 @@ from unittest.mock import patch
 
 import httpx
 
-from classifier import ClassificationUnavailable, classify_with_providers
-from support_agent.classification_prompt import model_context
-from support_agent.dialogue import choice_question
-from support_agent.model_providers import ModelProvider
-from test_jev_fixtures import jev_choices
+from support_agent.classification.classifier import ClassificationUnavailable, classify_with_providers
+from support_agent.classification.prompts import model_context
+from support_agent.dialogue.state import choice_question
+from support_agent.classification.providers import ModelProvider
+from tests.jev_fixtures import jev_choices
 
 
 JEV = ModelProvider("jev", "https://jev.test/v1", "jev-latest", "synthetic-key")
@@ -203,7 +203,7 @@ class ProviderMeasurementTests(unittest.IsolatedAsyncioTestCase):
     async def classify(self, respond, primary, fallback=None, *, timeout=1):
         self.attempts = []
         transport = httpx.MockTransport(respond)
-        with patch("classifier.MODEL_REQUEST_TIMEOUT", timeout):
+        with patch("support_agent.classification.classifier.MODEL_REQUEST_TIMEOUT", timeout):
             async with httpx.AsyncClient(transport=transport) as client:
                 return await classify_with_providers(client, CONTEXT, primary, fallback, attempts=self.attempts)
 
@@ -243,7 +243,7 @@ class ProviderMeasurementTests(unittest.IsolatedAsyncioTestCase):
             return completion({"prompt_tokens": 15, "completion_tokens": 7, "prompt_cache_hit_tokens": 3,
                                "cost": 0.01, "currency": "CNY"})
 
-        with patch("classifier.CHAT_RETRY_DELAY", 0):
+        with patch("support_agent.classification.classifier.CHAT_RETRY_DELAY", 0):
             route = await self.classify(respond, DEEPSEEK)
         self.assertEqual(route.model_dump(), ROUTE)
         self.assertEqual([(a["provider"], a["attempt"], a["status"], a["winner"]) for a in self.attempts],
@@ -272,7 +272,7 @@ class ProviderMeasurementTests(unittest.IsolatedAsyncioTestCase):
             return completion({"prompt_tokens": 122, "completion_tokens": 14, "cost": 0,
                                "prompt_tokens_details": {"cached_tokens": 60}})
 
-        with patch("classifier._min_confidence", return_value=0.75):
+        with patch("support_agent.classification.classifier._min_confidence", return_value=0.75):
             await self.classify(respond, JEV, GPT)
         self.assertEqual([a["status"] for a in self.attempts], ["low_confidence", "ok"])
         self.assertEqual(self.attempts[0]["usage"], {"prompt_tokens": 98, "completion_tokens": 3})
@@ -287,7 +287,7 @@ class ProviderMeasurementTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(10)
             return completion({})
 
-        with patch("classifier.FALLBACK_DELAY", 0.01):
+        with patch("support_agent.classification.classifier.FALLBACK_DELAY", 0.01):
             await self.classify(stalled_jev, JEV, GPT)
         self.assertCountEqual([(a["provider"], a["status"], a["winner"]) for a in self.attempts],
                               [("jev", "cancelled", False), ("fallback_llm", "ok", True)])
@@ -308,7 +308,7 @@ class ProviderMeasurementTests(unittest.IsolatedAsyncioTestCase):
             await primary_finished.wait()
             return completion({})
 
-        with patch("classifier.FALLBACK_DELAY", 0.05):
+        with patch("support_agent.classification.classifier.FALLBACK_DELAY", 0.05):
             route = await self.classify(respond, JEV, GPT, timeout=0.15)
         self.assertEqual(route.model_dump(), ROUTE)
         self.assertEqual([(a["provider"], a["status"]) for a in self.attempts],

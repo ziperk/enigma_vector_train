@@ -7,14 +7,14 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from .classification_prompt import (
+from .prompts import (
     CHAT_RESPONSE_FORMAT, CONTEXTUAL_CRITERIA, CONTEXTUAL_RESPONSE_FORMAT, CONTEXTUAL_RULES,
     CRITERIA, HISTORY_RULES, INTENTS, JEV_CHECKS, JEV_GOALS, JEV_QUESTIONS, RULES, TRUST_RULES,
     Classification, ContextualClassification,
 )
-from .conversation import ACCOUNT_TOPIC_IDS, READ_TOPIC_IDS, selected_read_topic
-from .dialogue import READ_OFFERS, TOPIC_NAMES, choice_question
-from .knowledge import KB_TOPICS
+from ..dialogue.planning import ACCOUNT_TOPIC_IDS, READ_TOPIC_IDS, selected_read_topic
+from ..dialogue.state import READ_OFFERS, TOPIC_NAMES, choice_question
+from ..knowledge.articles import KB_TOPICS
 
 
 logger = logging.getLogger("uvicorn.error")

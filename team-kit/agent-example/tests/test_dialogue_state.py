@@ -10,9 +10,9 @@ from fastapi.testclient import TestClient
 
 import main
 
-from test_jev_fixtures import conversation_choices, focus_response, jev_choices
-from classifier import ClassificationUnavailable
-from support_agent.dialogue import BALANCE_OFFER, turn_state
+from tests.jev_fixtures import conversation_choices, focus_response, jev_choices
+from support_agent.classification.classifier import ClassificationUnavailable
+from support_agent.dialogue.state import BALANCE_OFFER, turn_state
 
 
 class DialogueStateTests(unittest.TestCase):
@@ -195,12 +195,12 @@ class DialogueStateTests(unittest.TestCase):
         choice = self.turn(history, "Покажите мой тариф и условия связи в Египте", ("motif", 2, "clarify"),
                            act="ambiguous", alternative_intent=10)
         history[-1]["content"] = "Начнём с тарифа или посмотрим условия за границей?"
-        with patch("support_agent.chat.classify", side_effect=ClassificationUnavailable):
+        with patch("support_agent.dialogue.chat.classify", side_effect=ClassificationUnavailable):
             repeated = self.turn(history, "Помогите выбрать", ("unclear", 0, "clarify"))
         self.assertEqual(choice["buttons"], repeated["buttons"])
         history[-1]["content"] = "Могу проверить оба вопроса. Какой сейчас важнее?"
         for selection in ("Второй вариант", choice["buttons"][1]["label"]):
-            with self.subTest(selection=selection), patch("support_agent.chat.classify") as model:
+            with self.subTest(selection=selection), patch("support_agent.dialogue.chat.classify") as model:
                 event = self.turn(history.copy(), selection, ("unclear", 0, "clarify"))
                 model.assert_not_called()
                 self.assertIn("В Египте", event["text"])
@@ -328,7 +328,7 @@ class DialogueStateTests(unittest.TestCase):
 
     def test_unavailable_models_cannot_lose_explicit_retirement(self):
         history = self.blocking_question()
-        with patch("support_agent.chat.classify", side_effect=ClassificationUnavailable):
+        with patch("support_agent.dialogue.chat.classify", side_effect=ClassificationUnavailable):
             event = self.turn(history, "Он мне больше не нужен.", ("motif", 6, "handoff"))
         self.assertEqual(event["type"], "handoff")
 

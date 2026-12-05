@@ -6,9 +6,9 @@ from unittest.mock import Mock, patch
 
 import httpx
 
-from support_agent.knowledge import kb_card, validated_articles
-from support_agent.dialogue import OPERATOR_OFFER, TOPIC_QUESTIONS, turn_state
-from support_agent.events import KB_ERROR, LOGIN
+from support_agent.knowledge.articles import kb_card, validated_articles
+from support_agent.dialogue.state import OPERATOR_OFFER, TOPIC_QUESTIONS, turn_state
+from support_agent.responses.events import KB_ERROR, LOGIN
 from support_agent.stand import lookup
 
 
