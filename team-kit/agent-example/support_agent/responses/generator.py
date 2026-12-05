@@ -304,6 +304,9 @@ async def _generate_reply(provider: ModelProvider, client: httpx.AsyncClient, ev
 
 async def render_reply(client: httpx.AsyncClient, event: dict, context: dict) -> dict:
     """Формулирует ответ по плану сервера и обезличенному диалогу из model_context."""
+    if event["type"] == "handoff" and event.get("checked") and event.get("text"):
+        # Итог проверок формируют правила диагностики.
+        return event
     if event["type"] not in ("message", "card", "error", "handoff"):
         return event
     started = monotonic()

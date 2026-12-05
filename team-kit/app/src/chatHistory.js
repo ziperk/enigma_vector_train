@@ -33,6 +33,7 @@ export function buildRequestHistory(messages, secrets) {
       role: message.role,
       content: content.length <= MAX_TURN_LENGTH ? content : Array.from(content).slice(0, MAX_TURN_LENGTH).join(''),
     };
+    if (message.role === 'assistant' && message.diagnosis_ref) turn.diagnosis_ref = message.diagnosis_ref;
     if (message.role === 'assistant' && message.dialogue_state) {
       const { active_intent, pending_question, alternative_intent, offered_step, knowledge_turn } = message.dialogue_state;
       turn.dialogue_state = { active_intent };

@@ -375,10 +375,22 @@ test('keeps the answer about a failed check for a follow-up', () => {
   expect(history.at(-1)).toEqual({ role: 'assistant', content: text });
 });
 
+test('preserves the diagnosis reference for a follow-up', () => {
+  const diagnosis_ref = `${'a'.repeat(48)}.${'b'.repeat(64)}`;
+  const text = 'По данным профиля ограничений не найдено.';
+  const history = buildRequestHistory([
+    { role: 'user', text: question },
+    { role: 'assistant', text, diagnosis_ref },
+  ]);
+  expect(history.at(-1)).toEqual({ role: 'assistant', content: text, diagnosis_ref });
+});
+
 test.each([
   ['a button with an intent', { kind: 'handoff', label: 'Позвать оператора', intent: 3 }, { intent: '3' }],
   ['a button without an intent', { kind: 'handoff', label: 'Позвать оператора' }, { intent: '0' }],
   ['an automatic handoff', { type: 'handoff', intent: 0, text: 'С вопросом о возврате поможет специалист.' }, { intent: '0' }],
+  ['a diagnosis button', { kind: 'handoff', label: 'Позвать оператора', intent: 1, checked: ['Баланс', 'Услуги'] },
+    { intent: '1', checked: ['Баланс', 'Услуги'] }],
 ])('submits a valid payload for %s and shows the ticket', async (name, action, expectedIntent) => {
   const summary = 'Абоненту нужна помощь.';
   global.fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ ticket_id: 'ticket-42' }) });

@@ -15,8 +15,10 @@ from ..responses.events import RETRY_LATER, CLARIFY, LOGIN, avoid_repeat, clarif
 from ..responses.generator import render_reply
 from ..responses.text import prepare_card
 from ..stand import lookup, lookup_status
+from ..subscriber.internet import INTERNET_INTENTS
 from ..subscriber.operations import LAST_PAYMENT_REQUEST, SHORT_CHARGE
 from ..subscriber.services import requests_promised_payment, service_status_name
+from .diagnosis import OPERATOR_REQUEST, STILL_BROKEN, diagnosis_handoff, previous_diagnosis, seal_diagnosis
 from .planning import choose_topic, resolve_turn, selected_read_topic
 from .routing import (
     ACTIVATION_CATALOGUE, CONNECTED_SERVICES_REQUEST, DEACTIVATION_CATALOGUE, TOP_UP_REQUEST,
@@ -73,6 +75,15 @@ async def plan_turn(subscriber: SubscriberMessage, request: str, history: list[d
         yield ask_for_request(state)
         return
     text = " ".join(subscriber.text.split())
+    token = bearer_token(authorization)
+    diagnosis = previous_diagnosis(history, token) if token and not subscriber.filtered else None
+    if diagnosis:
+        answer = text.strip(" .!?")
+        still_broken = bool(STILL_BROKEN.fullmatch(answer))
+        if still_broken or OPERATOR_REQUEST.fullmatch(answer):
+            route = Classification.motif(diagnosis["intent"], "handoff")
+            yield {**diagnosis_handoff(diagnosis, still_broken=still_broken), "classification": route.model_dump()}
+            return
     status_service = selection = route = None
     if not subscriber.filtered:
         status_service = service_status_name(text)
@@ -144,6 +155,11 @@ async def plan_turn(subscriber: SubscriberMessage, request: str, history: list[d
             return
         if route.decision == "self" and not subscriber.filtered:
             event = prepare_card(event, route.intent_id, context["message"])
+            if token and route.intent_id in INTERNET_INTENTS:
+                button = next(button for button in event["buttons"] if button["kind"] == "handoff")
+                event["diagnosis_ref"] = seal_diagnosis(button, token)
+    elif event["type"] == "handoff" and diagnosis and route.intent_id == diagnosis["intent"]:
+        event = diagnosis_handoff(diagnosis)
     if subscriber.filtered:
         if event["type"] == "handoff" or (route.topic == "motif" and route.decision == "handoff"):
             yield ask_for_request(state or ({"active_intent": route.intent_id} if route.intent_id else None))

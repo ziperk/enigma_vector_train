@@ -18,8 +18,8 @@ const nid = () => `${Date.now()}-${seq++}`;
 const emptyChat = () => ({ messages: [], persona: 'assistant', usedActions: [] });
 
 function assistantReply(event) {
-  const { type, text, buttons, classification, dialogue_state } = event;
-  const reply = { role: 'assistant', dialogue_state };
+  const { type, text, buttons, classification, dialogue_state, diagnosis_ref } = event;
+  const reply = { role: 'assistant', dialogue_state, diagnosis_ref };
   switch (type) {
     case 'message':
       return { ...reply, text, buttons, classification };
