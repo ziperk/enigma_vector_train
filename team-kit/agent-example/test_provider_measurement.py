@@ -28,6 +28,47 @@ def completion(usage):
 
 
 class ProviderMeasurementTests(unittest.IsolatedAsyncioTestCase):
+    async def test_old_profile_goal_after_an_article_is_resolved_using_only_the_latest_message(self):
+        examples = (
+            (10, 15, "Уточняю условия поездки в Польшу.", "10", 10),
+            (11, 13, "Меня интересуют только настройки на планшете.", "11", 11),
+            (8, 2, "Хочу именно сравнить возможные тарифы.", "8", 8),
+            (11, 13, "С настройкой разобрался, сколько осталось трафика?", "0", 13),
+            (10, 15, "А сколько у меня денег и сколько стоят звонки в Испании?", "none", None),
+        )
+        for article, account, text, focus, selected in examples:
+            history = [{"role": "user", "content": "Проверьте мой счёт и условия для связи."},
+                       {"role": "assistant", "content": "Вот сведения из справки.",
+                        "dialogue_state": {"active_intent": article}}]
+            context = model_context(text, history)
+
+            async def respond(request):
+                payload = json.loads(request.content)
+                questions = payload["questions"]
+                if "focus" in questions:
+                    self.assertEqual(payload["state"], {"message": text})
+                    self.assertEqual(set(questions["focus"]["criteria"]), {str(article), "0", "none"})
+                    # Отдельная оценка может закончиться немного позже основной.
+                    await asyncio.sleep(0.01)
+                    choices = {"focus": focus}
+                else:
+                    choices = jev_choices("motif", account, "clarify", questions=questions,
+                                          dialogue_act="ambiguous", alternative_intent=article)
+                return httpx.Response(200, json={"answers": {
+                    key: {"type": "choice", "choice": value, "confidence": 0.9} for key, value in choices.items()
+                }})
+
+            async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+                route = await classify_with_providers(client, context, JEV, None, attempts=[], interactive=True,
+                                                     deadline=monotonic() + 6)
+            with self.subTest(article=article, focus=focus):
+                if selected is None:
+                    self.assertEqual((route.dialogue_act, route.intent_id, route.alternative_intent),
+                                     ("ambiguous", account, article))
+                else:
+                    self.assertEqual((route.decision, route.intent_id, route.alternative_intent), ("self", selected, None))
+                    self.assertEqual(route.reference_turn, 1 if selected == article else 0)
+
     async def test_only_confirmed_read_choices_can_replace_two_failed_classifiers(self):
         async def route_with_choice(first, second, focus):
             question = choice_question(first, second)

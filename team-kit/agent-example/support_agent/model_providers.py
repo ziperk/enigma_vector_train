@@ -100,10 +100,15 @@ def _resolve_sources(route: Classification, state: dict) -> None:
 
 def needs_focus_check(context: dict) -> bool:
     state = context.get("dialogue_state", {})
-    if not (state.get("alternative_intent") or state.get("active_intent") in _ACCOUNT_FACTS):
+    history = context.get("history", [])
+    previous = next((t["content"] for t in reversed(history) if t["role"] == "user"), None)
+    if previous == context["message"]:
         return False
-    previous = next((t["content"] for t in reversed(context.get("history", [])) if t["role"] == "user"), None)
-    return previous != context["message"]
+    active = state.get("active_intent")
+    if state.get("alternative_intent") or active in _ACCOUNT_FACTS:
+        return True
+    return bool(active in KB_TOPICS and previous and history[-1]["role"] == "assistant"
+                and not state.get("pending_question"))
 
 
 def apply_focus(route: Classification, focus: int | None, state: dict) -> Classification:
@@ -126,7 +131,12 @@ def apply_focus(route: Classification, focus: int | None, state: dict) -> Classi
                 and (route.intent_id in options or route.dialogue_act in ("unanswered", "ambiguous"))):
             return route.model_copy(update={"topic": "motif", "intent_id": focus, "decision": "self",
                                             "dialogue_act": "correction", "alternative_intent": None})
-    elif (route.intent_id == previous and focus in KB_TOPICS
+    elif previous in KB_TOPICS and focus == previous and route.dialogue_act == "ambiguous":
+        pair = (route.intent_id, route.alternative_intent)
+        if previous in pair and any(candidate in _ACCOUNT_FACTS for candidate in pair):
+            return route.model_copy(update={"intent_id": previous, "decision": "self", "dialogue_act": "followup",
+                                            "reference_turn": 1, "alternative_intent": None})
+    elif (previous in _ACCOUNT_FACTS and route.intent_id == previous and focus in KB_TOPICS
           and route.dialogue_act in ("correction", "new_request", "followup")):
         route = route.model_copy(update={"alternative_intent": focus})
         _resolve_sources(route, state)
@@ -282,6 +292,17 @@ class ModelProvider:
             question = ("Какой из двух предложенных вариантов абонент выбрал в этой реплике? Учитывай его "
                         "указание на порядок, приоритеты, исправления и явно отвергнутые предметы. "
                         "Явно исключённое абонентом обстоятельство не является выбранной темой.")
+        elif first in KB_TOPICS:
+            options = {
+                str(first): "Нужна только справка по теме — " + _SCOPE_CHOICES[str(first)],
+                "0": "Нужны только личные данные номера: баланс, тариф, остаток, платежи, списания или дата. Справочные условия не входят в запрос.",
+                "none": "Требуются обе цели, другая помощь, или однозначный выбор невозможен.",
+            }
+            question = (f"Какую единственную цель выражает последнее сообщение? Последний ответ агента касался темы "
+                        f"«{TOPIC_NAMES[first]}». Когда абонент указывает на предмет этой темы, поправляет трактовку "
+                        "или спрашивает о её деталях, выбери справку. Если просит проверить личный показатель, выбери "
+                        "профиль. Обе задачи, новый предмет поддержки, непонятный запрос или простой ответ на предложение "
+                        "— none. Учитывай только то, что человек действительно спрашивает сейчас.")
         else:
             options = {
                 "none": "В сообщении нет условия из справочника или абонент его явно исключил. Достаточно персональных данных либо требуется другая операция.",
@@ -295,7 +316,7 @@ class ModelProvider:
                         "оборудование, выбери соответствующее условие. Прямо отвергнутое условие исключи. "
                         "Запрос текущего показателя сам по себе, подтверждение или повтор — none.")
         questions = {"focus": {"type": "choice", "criteria": options, "instructions": question + " " + TRUST_RULES}}
-        if not second:
+        if not second and first in _ACCOUNT_FACTS:
             questions["discarded"] = {
                 "type": "choice",
                 "criteria": {

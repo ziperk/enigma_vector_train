@@ -241,7 +241,7 @@ async def classify_with_providers(client: httpx.AsyncClient, context: dict, prim
                     for other in pending:
                         other.cancel()
                     if focus_check is not None:
-                        if not focus_check.done() and getattr(route, "dialogue_act", None) in ("new_request", "followup", "correction"):
+                        if not focus_check.done() and getattr(route, "dialogue_act", None) in ("new_request", "followup", "correction", "ambiguous"):
                             await asyncio.wait([focus_check], timeout=min(0.35, max(0, cutoff - monotonic())))
                         if focus_check.done():
                             route = apply_focus(route, focus_check.result(), context["dialogue_state"])
