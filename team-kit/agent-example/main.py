@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from jev import SENSITIVE_TEXT, classify
+from classifier import SENSITIVE_TEXT, classify
 
 JEV_BASE_URL = os.getenv("JEV_BASE_URL", "").rstrip("/")
 JEV_API_KEY = os.getenv("JEV_API_KEY", "")

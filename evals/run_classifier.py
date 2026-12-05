@@ -6,45 +6,11 @@ import os
 from pathlib import Path
 import sys
 
-import httpx
 from dotenv import load_dotenv
 
-from jev import classify
+from classifier import classify_messages
 
 from .evaluate import COLUMNS, ROOT, load_labels, load_manifest, load_messages, score_split, write_records
-
-
-async def predict(messages):
-    slots = asyncio.Semaphore(3)
-    base_url = os.getenv("JEV_BASE_URL", "").rstrip("/")
-    api_key = os.getenv("JEV_API_KEY", "")
-    model = os.getenv("JEV_MODEL", "jev-latest")
-    if not base_url or not model:
-        raise ValueError("Укажите JEV_BASE_URL и JEV_MODEL в team-kit/.env")
-
-    async def predict_one(record_id, text):
-        async with slots:
-            for attempt in range(3):
-                try:
-                    route = await classify(base_url, api_key, model, text, [])
-                    return record_id, (str(route["intent_id"]), route["decision"])
-                except httpx.HTTPStatusError as error:
-                    status = error.response.status_code
-                    reason = f"HTTP {status}"
-                    retryable = status == 429 or status >= 500
-                except (httpx.TransportError, TimeoutError) as error:
-                    reason = type(error).__name__
-                    retryable = True
-                except (ValueError, KeyError, TypeError, IndexError, httpx.InvalidURL):
-                    reason = "неверная конфигурация или некорректный ответ модели"
-                    retryable = False
-                if not retryable or attempt == 2:
-                    raise RuntimeError(f"{record_id}: {reason}") from None
-                await asyncio.sleep(2 ** attempt)
-
-    async with asyncio.TaskGroup() as tasks:
-        predictions = [tasks.create_task(predict_one(record_id, text)) for record_id, (text,) in messages.items()]
-    return dict(task.result() for task in predictions)
 
 
 def report(reference, predictions):
@@ -78,7 +44,12 @@ def main(argv=None):
         if args.control_only:
             messages = {record_id: row for record_id, row in messages.items() if record_id in control_ids}
         print(f"Размечаю {len(messages)} сообщений. Сверка по {len(reference)} контрольным ID.", flush=True)
-        predictions = asyncio.run(predict(messages))
+        predictions = asyncio.run(classify_messages(
+            {record_id: text for record_id, (text,) in messages.items()},
+            base_url=os.getenv("JEV_BASE_URL", "").rstrip("/"),
+            api_key=os.getenv("JEV_API_KEY", ""),
+            model=os.getenv("JEV_MODEL", "jev-latest"),
+        ))
         write_records(args.output, COLUMNS, predictions)
     except ExceptionGroup as error:
         print(f"Прогон остановлен. {error.exceptions[0]}", file=sys.stderr)

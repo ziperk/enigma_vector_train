@@ -1,6 +1,7 @@
 """Классификация реплик через Jev SystemOne."""
 
 import asyncio
+from collections.abc import Mapping
 import json
 import re
 
@@ -99,3 +100,36 @@ async def classify(base_url: str, api_key: str, model: str, message: str, histor
             response = await client.post("systemone", json=request)
             response.raise_for_status()
             return parse_classification(response.json())
+
+
+async def classify_messages(
+    messages: Mapping[str, str], *, base_url: str, api_key: str, model: str,
+) -> dict[str, tuple[str, str]]:
+    """Разметить сообщения по ID и вернуть пары для контрольной сверки."""
+    if not base_url or not model:
+        raise ValueError("Укажите JEV_BASE_URL и JEV_MODEL в team-kit/.env")
+
+    slots = asyncio.Semaphore(3)
+    async def predict_one(record_id, text):
+        async with slots:
+            for attempt in range(3):
+                try:
+                    route = await classify(base_url, api_key, model, text, [])
+                    return record_id, (str(route["intent_id"]), route["decision"])
+                except httpx.HTTPStatusError as error:
+                    status = error.response.status_code
+                    reason = f"HTTP {status}"
+                    retryable = status == 429 or status >= 500
+                except (httpx.TransportError, TimeoutError) as error:
+                    reason = type(error).__name__
+                    retryable = True
+                except (ValueError, KeyError, TypeError, IndexError, httpx.InvalidURL):
+                    reason = "неверная конфигурация или некорректный ответ модели"
+                    retryable = False
+                if not retryable or attempt == 2:
+                    raise RuntimeError(f"{record_id}: {reason}") from None
+                await asyncio.sleep(2 ** attempt)
+
+    async with asyncio.TaskGroup() as tasks:
+        predictions = [tasks.create_task(predict_one(record_id, text)) for record_id, text in messages.items()]
+    return dict(task.result() for task in predictions)
