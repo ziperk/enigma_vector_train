@@ -14,6 +14,7 @@ from .dialogue import READ_OFFERS, TOPIC_NAMES, TOPIC_QUESTIONS
 from .events import RETRY_LATER, CLARIFY, LOGIN, avoid_repeat, clarification
 from .input_guard import SubscriberMessage, redact_chat_text
 from .kb_index import KnowledgeIndex
+from .knowledge import explicit_places
 from .model_providers import fallback_provider, primary_provider
 from .replies import render_reply
 from .response_text import phrase_reply
@@ -101,6 +102,12 @@ async def handle(request: str, history: list[dict], authorization: str,
     # Ссылка на последний вопрос иногда требует и его собственного контекста:
     # предмет поездки мог быть назван раньше, а вид связи — только что.
     scope_turn = state.get("knowledge_turn", 0) if state and reference == 1 else 0
+    # Вопрос для этого маршрута запрашивает страну. Если абонент уже её
+    # указал, проверяем применимость статьи тем же способом, что и при поиске.
+    if (route.topic == "motif" and route.intent_id == 10 and route.decision == "clarify"
+            and not subscriber.filtered and (not state or state.get("pending_question") in (None, TOPIC_QUESTIONS[10]))
+            and explicit_places(context["message"])):
+        route = Classification(topic="motif", intent_id=10, decision="self")
     route = known_boundary(route, subscriber.text) if not subscriber.filtered else route
     event = direct_reply(route, subscriber.text, context["message"], state,
                          mentions_phone=refers_to_phone(request, history, has_charge_period=bool(period)),

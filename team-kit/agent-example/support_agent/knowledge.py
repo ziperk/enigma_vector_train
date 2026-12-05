@@ -260,7 +260,7 @@ def _place_terms(text: str) -> set[str]:
             for term in _ranking_terms(text)}
 
 
-def _destinations(text: str) -> set[str]:
+def explicit_places(text: str) -> set[str]:
     places = set()
     for match in _DESTINATION.finditer(text):
         first = match[1]
@@ -275,13 +275,13 @@ def _destinations(text: str) -> set[str]:
 
 
 def requested_places(articles: list[dict], question: str, query: str = "") -> set[str]:
-    if places := _destinations(question):
+    if places := explicit_places(question):
         return places
     # Название может стоять без предлога и со строчной буквы. Сопоставляем его с географией выдачи.
     in_sources = set()
     for article in articles:
         for field in ("title", "section", "text"):
-            in_sources.update(_destinations(article.get(field, "")))
+            in_sources.update(explicit_places(article.get(field, "")))
     if places := _place_terms(question) & in_sources:
         return places
     bare = _BARE_DESTINATION.fullmatch(question.strip())
@@ -291,7 +291,7 @@ def requested_places(articles: list[dict], question: str, query: str = "") -> se
                  and not any(term.startswith(_ROAMING_CONTEXT) for term in stems)]
         if len(names) == 1 or (len(names) == 2 and _ADJECTIVE_END.search(names[0])):
             return _place_terms(" ".join(names))
-    return _destinations(query) or (_place_terms(query) & in_sources)
+    return explicit_places(query) or (_place_terms(query) & in_sources)
 
 
 def _passage_locations(passages, label_terms, requested):
@@ -300,9 +300,9 @@ def _passage_locations(passages, label_terms, requested):
     locations = label_terms
     for heading, passage in passages:
         if heading != last_heading:
-            locations = _destinations(heading) or (label_terms | (requested & _place_terms(heading)))
+            locations = explicit_places(heading) or (label_terms | (requested & _place_terms(heading)))
             last_heading = heading
-        locations = _destinations(" ".join(passage)) or locations
+        locations = explicit_places(" ".join(passage)) or locations
         scopes.append(locations)
     return scopes
 
@@ -325,7 +325,7 @@ def _answer_parts(article: dict, question: str, query: str, intent: int, places:
     candidates = []
     if intent == 10:
         # Заголовок без предлога также может называть запрошенную страну.
-        scopes = _passage_locations(passages, _destinations(label) or (places & _place_terms(label)), places)
+        scopes = _passage_locations(passages, explicit_places(label) or (places & _place_terms(label)), places)
     else:
         scopes = [set()] * len(passages)
     for pos, (heading, passage) in enumerate(passages):

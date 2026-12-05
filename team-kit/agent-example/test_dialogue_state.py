@@ -258,6 +258,13 @@ class DialogueStateTests(unittest.TestCase):
         self.assertNotIn("точное название", event["text"])
         self.assertEqual([button["kind"] for button in event["buttons"]], ["handoff"])
 
+    def test_reads_article_when_user_has_already_supplied_the_requested_destination(self):
+        history = []
+        self.turn(history, "Доступен ли интернет в Турции?", ("motif", 10, "self"))
+        result = self.turn(history, "Я ведь спрашиваю про Египет.", ("motif", 10, "clarify"), act="correction")
+        self.assertIn("В Египте", result["text"])
+        self.assertTrue(result["collapsible_sources"])
+
     def assert_pending_block(self, event):
         self.assertEqual(event["classification"], {"topic": "motif", "intent_id": 6, "decision": "clarify"})
         self.assertEqual(event["type"], "message")
