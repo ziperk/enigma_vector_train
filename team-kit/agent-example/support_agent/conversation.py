@@ -35,17 +35,17 @@ def selected_read_topic(text: str, context: dict) -> ContextualClassification | 
         return None
     answer = text.strip().casefold().rstrip(".!")
     question = state["pending_question"]
-    options = (state["active_intent"], state["alternative_intent"])
+    options = [state["active_intent"], state["alternative_intent"]]
     for intent, ordinals in zip(options, OPTION_LABELS):
         if intent not in READ_TOPIC_IDS or (answer != TOPIC_NAMES[intent] and answer not in ordinals):
             continue
         # При повторном показе меню условия содержатся в исходном вопросе.
-        reference = 1
-        for turn in reversed(context["history"][:-1]):
-            if turn["role"] == "assistant":
-                if turn["content"] != question:
-                    break
+        reference = 0
+        for turn in reversed(context["history"]):
+            if turn["role"] == "user":
                 reference += 1
+            elif turn.get("offered_topics") != options and turn["content"] != question:
+                break
         return ContextualClassification(topic="motif", intent_id=intent, decision="self",
                                         dialogue_act="followup", reference_turn=min(reference, 20))
     return None

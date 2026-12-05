@@ -6,6 +6,7 @@ from .account import balance, number, rubles
 from .services import available, service_button
 
 
+LAST_PAYMENT_REQUEST = "Проверьте последнее пополнение счёта"
 CHARGE_KINDS = {
     "call": ("Списания за звонки", r"звон(?:ок|ки|ков|ка)|вызов\w*"),
     "sms": ("Списания за SMS", r"смс|sms|сообщени\w*"),
@@ -60,6 +61,6 @@ def payments_card(profile: dict, question: str) -> dict:
             label = str(payment.get("date") or "Пополнение")
             rows.append({"label": label, "value": rubles(amount)})
     rows.append({"label": "Платежи в профиле", "value": str(len(payments))})
-    offer = operator(question, 5, "Абонент сообщает, что платёж не зачислился.",
+    offer = operator(question, 5, "Абоненту нужна помощь с проверкой зачисления платежа.",
                      ["Баланс", "Последние платежи"], offer=True)
-    return {"type": "card", "title": "Платёж не зачислился", "rows": rows, "buttons": [offer]}
+    return {"type": "card", "title": "Платежи по вашему счёту", "rows": rows, "buttons": [offer]}

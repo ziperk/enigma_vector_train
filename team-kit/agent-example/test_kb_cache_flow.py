@@ -110,7 +110,7 @@ class KnowledgeCacheFlowTests(unittest.TestCase):
             self.answer = httpx.Response(200, json=result)
             self.assertEqual(self.ask()["type"], kind)
         self.answer = httpx.Response(503)
-        self.assertEqual(self.ask(), KB_ERROR)
+        self.assertEqual(self.ask(), {**KB_ERROR, "dialogue_state": {"active_intent": 10}})
         self.answer = httpx.Response(200, json={"results": [ARTICLE]})
         self.assertEqual(self.ask()["rows"][0]["value"], ARTICLE["text"])
         self.assertEqual(self.paths, [("/kb/search", self.alice)] * 4)

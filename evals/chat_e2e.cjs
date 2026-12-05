@@ -35,6 +35,7 @@ async function measure(page, question, acceptOffer) {
     window.replyMeasurement = new Promise((resolve) => {
       button.addEventListener('click', () => {
         const started = performance.now();
+        const sentAt = new Date(performance.timeOrigin + started).toISOString();
         const body = document.querySelector('.chat-body');
         const previous = new Set(body.querySelectorAll('.msg.in, .diag-steps'));
         let offeredMessage;
@@ -42,7 +43,7 @@ async function measure(page, question, acceptOffer) {
         let firstVisibleMs = null;
         const giveUp = setTimeout(() => {
           cancelAnimationFrame(frame);
-          resolve({ elapsedMs: null, firstVisibleMs, confirmationMs, text: '', title: '', rows: [], operator: false, ticket: '' });
+          resolve({ sentAt, elapsedMs: null, firstVisibleMs, confirmationMs, text: '', title: '', rows: [], operator: false, ticket: '' });
         }, acceptOffer ? 12000 : 8000);
         let frame;
         function inspect() {
@@ -71,9 +72,10 @@ async function measure(page, question, acceptOffer) {
             }
             clearTimeout(giveUp);
             resolve({
-              elapsedMs, firstVisibleMs,
+              sentAt, elapsedMs, firstVisibleMs,
               confirmationMs,
               offered: Boolean(offer),
+              buttons: Array.from(message.querySelectorAll('.msg-actions-row button'), (b) => b.innerText),
               text: Array.from(message.querySelectorAll('p'), (p) => p.innerText).join(' '),
               title: message.querySelector('.kv-title')?.innerText || '',
               hasSources: Boolean(message.querySelector('details')),

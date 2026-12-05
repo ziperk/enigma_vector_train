@@ -13,12 +13,17 @@ from classifier import CHAT_TIMEOUT
 import main
 from support_agent import stand
 from support_agent.events import RETRY_LATER, CLARIFY, LOGIN, PROFILE_ERROR
+from support_agent.replies import render_reply
+from support_agent.subscriber.operations import LAST_PAYMENT_REQUEST
 
 from test_jev_fixtures import focus_response, jev_choices
 
 
 class ChatTests(unittest.TestCase):
     def setUp(self):
+        # Эти тесты проверяют план и бюджет классификации отдельно от формулировки.
+        self.writer = self.enterContext(patch("support_agent.chat.render_reply",
+                                              side_effect=lambda client, event, context, deadline: event))
         self.calls = []
         self.provider_failures = {}
         self.timeout = False
@@ -114,8 +119,10 @@ class ChatTests(unittest.TestCase):
         return [json.loads(frame.removeprefix("data: ")) for frame in frames]
 
     def ask(self, message):
+        before = self.writer.await_count
         events = self.read_events(message)
         self.assertEqual(events[0]["type"], "status")
+        self.assertEqual(self.writer.await_count, before + 1)
         return events[-1]
 
     def enable_backup(self):
@@ -181,7 +188,7 @@ class ChatTests(unittest.TestCase):
             events = self.read_events("Сколько у меня денег?")
             elapsed = monotonic() - start
         self.assertEqual([event["type"] for event in events], ["status", "status", "error"])
-        self.assertEqual(events[-1], PROFILE_ERROR)
+        self.assertEqual(events[-1], {**PROFILE_ERROR, "dialogue_state": {"active_intent": 15}})
         self.assertLess(elapsed, 6)
 
     def test_stalled_stream_ends_with_one_retry_message(self):
@@ -367,6 +374,14 @@ class ChatTests(unittest.TestCase):
             with self.subTest(authorization=authorization):
                 self.assertEqual(self.read_events("Баланс", authorization=authorization), [LOGIN])
                 self.assertEqual(self.calls, [])
+                self.writer.assert_not_awaited()
+
+    def test_check_payment_after_checkout_reads_authorized_profile(self):
+        event = self.ask(LAST_PAYMENT_REQUEST)
+        self.assertEqual(self.calls, ["/profile"])
+        self.assertEqual(event["classification"]["intent_id"], 5)
+        self.assertEqual(event["rows"][0], {"label": "Баланс", "value": "99,91 ₽"})
+        self.writer.assert_awaited_once()
 
     def test_handoff_forwards_a_redacted_post_to_the_stand(self):
         requests = []
@@ -514,10 +529,55 @@ class ChatTests(unittest.TestCase):
                 self.assertIn(expected, event["text"])
                 self.assertEqual(self.calls, ["/v1/systemone"])
 
+    def test_chat_delivers_generated_text_after_routing(self):
+        history = [{"role": "user", "content": "Ранее я спрашивал про связь. Код 456789."},
+                   {"role": "assistant", "content": "Уточните ваш вопрос о связи."}]
+        previous_handler = self.respond_with_failures
+        self.profile = httpx.Response(503)
+        requests = []
+
+        def respond(request):
+            if request.url.host != "writer.test":
+                return previous_handler(request)
+            self.assertEqual(request.headers["Authorization"], "Bearer writer-key")
+            model_input = json.loads(json.loads(request.content)["messages"][-1]["content"])
+            conversation = model_input["диалог"]
+            self.assertEqual([turn["role"] for turn in conversation["history"]], ["user", "assistant"])
+            self.assertIn("Ранее я спрашивал про связь", conversation["history"][0]["content"])
+            self.assertEqual(conversation["history"][1]["content"], history[1]["content"])
+            self.assertNotIn("456789", str(model_input))
+            self.assertNotIn("subscriber-token", str(model_input))
+            requests.append(conversation["message"])
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+                "message": {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)}}]})
+
+        with patch("support_agent.chat.render_reply", render_reply), patch.object(self, "respond_with_failures", respond), \
+                patch.dict(os.environ, RESPONSE_LLM_BASE_URL="https://writer.test/v1",
+                           RESPONSE_LLM_MODEL="writer", RESPONSE_LLM_API_KEY="writer-key"):
+            for question, route, kind, answer in [
+                ("Посоветуй фильм", ("off_topic", 0, "handoff"), "message",
+                 {"text": "Я могу помочь вам с вопросами о связи МОТИВ."}),
+                ("Здравствуйте", ("unclear", 0, "clarify"), "message",
+                 {"text": "Какая услуга МОТИВ вас интересует?"}),
+                ("Какой у меня баланс?", ("motif", 15, "self"), "error",
+                 {"text": "Сейчас данные счёта недоступны. Попробуйте позже."}),
+                ("Позовите оператора", ("motif", 6, "handoff"), "handoff",
+                 {"text": "Этот вопрос поможет решить специалист.", "summary": "Абонент просит помощи специалиста."}),
+            ]:
+                with self.subTest(question=question):
+                    self.route = route
+                    requests.clear()
+                    events = self.read_events(question, history=history)
+                    self.assertEqual(requests, [question])
+                    self.assertTrue(all(event["type"] == "status" for event in events[:-1]))
+                    self.assertEqual(events[-1]["type"], kind)
+                    self.assertEqual(events[-1]["text"], answer["text"])
+
     def test_profile_errors(self):
         for response, expected in [
             (httpx.Response(401), LOGIN),
-            (httpx.Response(200, json={"billing": {"balance": []}}), PROFILE_ERROR),
+            (httpx.Response(200, json={"billing": {"balance": []}}),
+             {**PROFILE_ERROR, "dialogue_state": {"active_intent": 15}}),
         ]:
             self.profile = response
             self.assertEqual(self.ask("Баланс"), expected)
@@ -541,7 +601,7 @@ class ChatTests(unittest.TestCase):
             (1, "Не работает интернет", {"type": "message"}, "/profile"),
             (3, "Нет связи", {"type": "message"}, None),
             (4, "Почему списали деньги?", {"title": "Операции из детализации"}, "/profile"),
-            (5, "Почему платёж не зачислился?", {"title": "Платёж не зачислился"}, "/profile"),
+            (5, "Почему платёж не зачислился?", {"title": "Платежи по вашему счёту"}, "/profile"),
             (6, "Почему номер заблокирован?", {"type": "message"}, None),
             (7, "Интернет медленный", {"type": "message"}, "/profile"),
             (8, "Как сменить тариф?", {"text": "Выберите новый тариф в личном кабинете."}, "/kb/search"),

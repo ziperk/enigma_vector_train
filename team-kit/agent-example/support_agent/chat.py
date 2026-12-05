@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 
 import httpx
 from starlette.background import BackgroundTasks
@@ -15,16 +16,19 @@ from .events import RETRY_LATER, CLARIFY, LOGIN, avoid_repeat, clarification
 from .input_guard import SubscriberMessage, redact_chat_text
 from .kb_index import KnowledgeIndex
 from .knowledge import explicit_places
-from .model_providers import fallback_provider, primary_provider
 from .replies import render_reply
-from .response_text import phrase_reply
+from .response_text import prepare_card
 from .routing import (
     ACTIVATION_CATALOGUE, DEACTIVATION_CATALOGUE, charge_period, direct_reply, known_boundary,
     refers_to_phone, requests_number_retirement,
 )
 from .stand import lookup, lookup_status
-from .subscriber.operations import SHORT_CHARGE
+from .subscriber.operations import LAST_PAYMENT_REQUEST, SHORT_CHARGE
 from .subscriber.services import requests_promised_payment
+
+
+# После события handoff браузер ждёт от стенда номер обращения в том же дедлайне.
+HANDOFF_RESERVE = 1.5
 
 
 def ask_for_request(state: dict | None) -> dict:
@@ -49,22 +53,40 @@ async def handle(request: str, history: list[dict], authorization: str,
         yield LOGIN
         return
 
+    yield {"type": "status", "label": "Определяю тему обращения…"}
     parsed = SubscriberMessage.parse(request)
     subscriber = SubscriberMessage(redact_chat_text(parsed.text, auth[1]), parsed.filtered)
     request = redact_chat_text(request, auth[1])
     history = [{**turn, "content": redact_chat_text(turn["content"], auth[1])} for turn in history]
-    yield {"type": "status", "label": "Определяю тему обращения…"}
     context = model_context(subscriber, history, auth[1])
+    flash_budget = FlashBudget()
+    events = plan_turn(subscriber, request, history, context, authorization, kb_index, background,
+                       model_client=model_client, deadline=deadline, flash_budget=flash_budget)
+    async with aclosing(events):
+        async for event in events:
+            if event["type"] == "status":
+                yield event
+                continue
+            write_deadline = deadline - HANDOFF_RESERVE if event["type"] == "handoff" else deadline
+            yield await render_reply(model_client, event, context, flash_budget.deadline(write_deadline))
+            return
+
+
+async def plan_turn(subscriber: SubscriberMessage, request: str, history: list[dict], context: dict,
+                    authorization: str, kb_index: KnowledgeIndex, background: BackgroundTasks, *,
+                    model_client: httpx.AsyncClient, deadline: float, flash_budget: FlashBudget) -> AsyncIterator[dict]:
+    """Определяет факты, вопросы и разрешённые действия для финального ответа."""
     state = context.get("dialogue_state")
     previous = history[-1]["content"] if history and history[-1]["role"] == "assistant" else ""
     if not subscriber.text:
         yield ask_for_request(state)
         return
-    flash_budget = FlashBudget()
     text = " ".join(subscriber.text.split())
     selection = selected_read_topic(text, context) if not subscriber.filtered else None
     if selection:
         route = selection
+    elif not subscriber.filtered and text == LAST_PAYMENT_REQUEST:
+        route = Classification(topic="motif", intent_id=5, decision="self")
     elif not subscriber.filtered and ACTIVATION_CATALOGUE.fullmatch(text):
         route = Classification(topic="motif", intent_id=14, decision="clarify")
     elif not subscriber.filtered and DEACTIVATION_CATALOGUE.fullmatch(text):
@@ -112,9 +134,6 @@ async def handle(request: str, history: list[dict], authorization: str,
     event = direct_reply(route, subscriber.text, context["message"], state,
                          mentions_phone=refers_to_phone(request, history, has_charge_period=bool(period)),
                          retiring_number=retiring_number)
-    provider = primary_provider()
-    writer = fallback_provider(provider) if provider.source == "jev" else provider
-    use_flash = writer is not None and writer.source == "deepseek"
     if event is None:
         yield {"type": "status", "label": lookup_status(route.intent_id)}
         lookup_context = {**context, "message": TOPIC_NAMES[route.intent_id]} if selection else context
@@ -123,11 +142,10 @@ async def handle(request: str, history: list[dict], authorization: str,
                                  kb_index=kb_index, background=background, last_charge=period == "last",
                                  reference_turn=reference, scope_turn=scope_turn)
         if event["type"] == "error":
-            yield event
+            yield event if event == LOGIN else {**event, "dialogue_state": {"active_intent": route.intent_id}}
             return
-        if not subscriber.filtered and route.decision == "self" and not event.get("collapsible_sources"):
-            event = await phrase_reply(model_client, event, route.intent_id, context["message"],
-                                       deadline=deadline, use_model=not use_flash)
+        if route.decision == "self" and not subscriber.filtered:
+            event = prepare_card(event, route.intent_id, context["message"])
     if subscriber.filtered:
         if event["type"] == "handoff" or (route.topic == "motif" and route.decision == "handoff"):
             yield ask_for_request(state or ({"active_intent": route.intent_id} if route.intent_id else None))
@@ -140,6 +158,4 @@ async def handle(request: str, history: list[dict], authorization: str,
         offer = READ_OFFERS.get(route.intent_id)
         if offer and event.get("follow_up") == offer[0]:
             event["dialogue_state"] = {**event["dialogue_state"], "offered_step": offer[1]}
-    if use_flash and not subscriber.filtered and route.topic == "motif" and route.decision == "self":
-        event = await render_reply(model_client, event, route.intent_id, flash_budget.deadline(deadline))
     yield {**event, "classification": route.model_dump()}

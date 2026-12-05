@@ -20,7 +20,7 @@
 //   { "type": "message", "text": "…", "buttons": [кнопки] }          — ответ (**жирный**, [ссылка](https://…))
 //   { "type": "card", "title": "Ваш тариф", "rows": [{"label": "Баланс", "value": "133,54 ₽"}],
 //     "buttons": [кнопки] }                                          — карточка с цифрами
-//   { "type": "handoff", "summary": "…", "question": "…", "checked": ["…"] }
+//   { "type": "handoff", "text": "…", "summary": "…", "question": "…", "checked": ["…"] }
 //                                                                    — передать оператору (приложение вызовет /handoff)
 //   { "type": "error", "text": "…" }
 //

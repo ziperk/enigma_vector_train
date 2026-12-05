@@ -84,8 +84,10 @@ def turn_state(turn: dict) -> dict:
                 result["knowledge_turn"] = anchor
             return result
         offer = READ_OFFERS.get(intent)
-        if offer and turn["content"].rstrip().endswith(offer[0]):
-            return {"active_intent": intent, "offered_step": offer[1]}
+        if offer:
+            step = state.get("offered_step")
+            if step == offer[1] or (step is None and turn["content"].rstrip().endswith(offer[0])):
+                return {"active_intent": intent, "offered_step": offer[1]}
         if anchor := state.get("knowledge_turn"):
             return {"active_intent": intent, "knowledge_turn": anchor}
         return {"active_intent": intent}

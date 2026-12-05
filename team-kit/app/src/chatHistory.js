@@ -18,7 +18,8 @@ export function buildRequestHistory(messages, secrets) {
   let userMessages = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
-    if (message.steps || message.error || (message.role !== 'assistant' && message.role !== 'user')) continue;
+    if (message.steps || (message.error && !message.agentReply) ||
+        (message.role !== 'assistant' && message.role !== 'user')) continue;
     const content = redactChatText(String(asHistoryText(message)).trim(), secrets);
     if (!content) continue;
 

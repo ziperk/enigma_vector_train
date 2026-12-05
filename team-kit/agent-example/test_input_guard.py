@@ -18,6 +18,8 @@ from test_jev_fixtures import focus_response, jev_choices
 
 class InputGuardTests(unittest.TestCase):
     def setUp(self):
+        self.writer = self.enterContext(patch("support_agent.chat.render_reply",
+                                              side_effect=lambda client, event, context, deadline: event))
         self.enterContext(patch.dict(os.environ, LLM_MODEL="jev-latest", LLM_BASE_URL="https://jev.test/v1",
                                      FALLBACK_LLM_MODEL="gpt-5.4-mini", FALLBACK_LLM_BASE_URL="https://gpt.test/v1"))
         self.calls = []
@@ -63,6 +65,7 @@ class InputGuardTests(unittest.TestCase):
             "message": message, "history": list(history),
         })
         self.assertEqual(reply.status_code, 200)
+        self.assertNotIn("topic=sample", json.dumps(self.writer.await_args.args[2], ensure_ascii=False))
         return [json.loads(line[6:]) for line in reply.text.splitlines() if line.startswith("data: ")][-1]
 
     def test_metadata_only_with_and_without_pending_question(self):

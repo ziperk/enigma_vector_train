@@ -256,7 +256,12 @@ def model_context(request: str | SubscriberMessage, history: list[dict], bearer:
                 # Последняя часть длинной карточки часто содержит предложение следующего шага.
                 half = (HISTORY_CONTEXT_LIMIT - 3) // 2
                 content = content[:half] + " … " + content[-half:]
-            turns.append({"role": turn["role"], "content": content[:HISTORY_CONTEXT_LIMIT]})
+            entry = {"role": turn["role"], "content": content[:HISTORY_CONTEXT_LIMIT]}
+            if turn["role"] == "assistant" and turn.get("dialogue_state"):
+                offered = turn_state(turn)
+                if offered.get("alternative_intent"):
+                    entry["offered_topics"] = [offered["active_intent"], offered["alternative_intent"]]
+            turns.append(entry)
     return {
         "message": NUMBERS.sub("[скрыто]", redact_private_text(request.text)),
         **({"dialogue_state": state} if state else {}),

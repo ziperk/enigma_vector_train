@@ -106,6 +106,25 @@ test('deactivation asks for a reason before SMS and records it only after confir
   expect(document.body.textContent).toContain('Причина отключения — Больше не нужна.');
 });
 
+test('reporting a payment requests a read-only check in chat without creating another link', async () => {
+  const createLink = jest.spyOn(stand, 'createPaymentLink').mockResolvedValue({
+    amount_rub: 100, url: 'https://example.test/pay',
+  });
+  runAgent.mockReturnValueOnce([{
+    type: 'message', text: 'Можно пополнить счёт.', buttons: [{ kind: 'topup', label: 'Пополнить', amount: 100 }],
+  }]).mockReturnValueOnce([{
+    type: 'card', title: 'Платежи по вашему счёту', rows: [{ label: 'Платежи в профиле', value: '0' }],
+  }]);
+  await click(question);
+  await click('Пополнить');
+  await click('Продолжить');
+  await click('Я оплатил(а)');
+  expect(createLink).toHaveBeenCalledTimes(1);
+  expect(runAgent.mock.calls[1][0].message).toBe('Проверьте последнее пополнение счёта');
+  expect(document.body.textContent).toContain('Платежи по вашему счёту');
+  expect(document.body.textContent).not.toContain('баланс уже обновился');
+});
+
 test('a status does not extend the limit and a late reply cannot change the chat', async () => {
   jest.useFakeTimers();
   const finish = delayedReply();
@@ -299,10 +318,19 @@ test('transport limit keeps complete recent exchanges, even with many replies pe
     .toEqual([{ role: 'user', content: latest.text }]);
 });
 
+test('keeps the answer about a failed check for a follow-up', () => {
+  const text = 'Сейчас данные счёта недоступны. Попробуйте позже.';
+  const history = buildRequestHistory([
+    { role: 'user', text: 'Какой баланс?' },
+    { role: 'assistant', text, error: true, agentReply: true },
+  ]);
+  expect(history.at(-1)).toEqual({ role: 'assistant', content: text });
+});
+
 test.each([
   ['a button with an intent', { kind: 'handoff', label: 'Позвать оператора', intent: 3 }, { intent: '3' }],
   ['a button without an intent', { kind: 'handoff', label: 'Позвать оператора' }, { intent: '0' }],
-  ['an automatic handoff', { type: 'handoff', intent: 0 }, { intent: '0' }],
+  ['an automatic handoff', { type: 'handoff', intent: 0, text: 'С вопросом о возврате поможет специалист.' }, { intent: '0' }],
 ])('submits a valid payload for %s and shows the ticket', async (name, action, expectedIntent) => {
   const summary = 'Абоненту нужна помощь.';
   global.fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ ticket_id: 'ticket-42' }) });
@@ -319,6 +347,18 @@ test.each([
   expect(JSON.parse(options.body)).toEqual({ summary, question, checked: [], ...expectedIntent });
   expect(document.body.textContent).toContain('Оператор поддержки');
   expect(document.body.textContent).toContain('Номер обращения: ticket-42.');
+  if (event.text) expect(document.body.textContent).toContain(event.text);
+  expect(document.body.textContent).not.toContain(summary);
+});
+
+test('operator explanation waits for a ticket from the stand', async () => {
+  const text = 'Ваш вопрос о расходах передан специалисту.';
+  global.fetch.mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+  runAgent.mockReturnValueOnce([{ type: 'handoff', text }]);
+  await click(question);
+  expect(document.body.textContent).toContain('Подтверждение от оператора пока не получено');
+  expect(document.body.textContent).not.toContain(text);
+  expect(document.querySelector('.conv-name').textContent).toBe('Виртуальный ассистент');
 });
 
 test('retrying a handoff after refresh preserves the request deadline, URL and sanitized body', async () => {

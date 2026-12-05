@@ -12,6 +12,7 @@ import main
 
 from test_jev_fixtures import conversation_choices, focus_response, jev_choices
 from classifier import ClassificationUnavailable
+from support_agent.dialogue import BALANCE_OFFER, turn_state
 
 
 class DialogueStateTests(unittest.TestCase):
@@ -103,10 +104,7 @@ class DialogueStateTests(unittest.TestCase):
             with self.subTest(reply=reply):
                 event = self.turn(history, reply, ("motif", intent, "clarify"), act="unanswered")
                 self.assertEqual(event["classification"], {"topic": "motif", "intent_id": 12, "decision": "self"})
-                if reply == "последнее":
-                    self.assertEqual(event["rows"], [{"label": "Последнее списание", "value": "20.11.2026"}])
-                else:
-                    self.assertIn("последнему списанию абонентской платы", event["text"])
+                self.assertEqual(event["rows"], [{"label": "Последнее списание", "value": "20.11.2026"}])
 
     def test_short_roaming_question_with_destination_uses_knowledge_search(self):
         event = self.turn([], "Здравствуйте Роуминг во Вьетнаме", ("motif", 10, "clarify"))
@@ -189,16 +187,18 @@ class DialogueStateTests(unittest.TestCase):
         pending = self.turn(history, "Не понимаю", ("unclear", 0, "clarify"), act="unanswered")
         self.assertEqual(pending["dialogue_state"], choice["dialogue_state"])
         payment = self.turn(history, "Второе, я уже пополнил", ("motif", 5, "self"), act="followup")
-        self.assertIn("Платёж", payment["title"])
+        self.assertIn("Платежи", payment["title"])
         self.assertEqual(payment["dialogue_state"], {"active_intent": 5})
 
     def test_selecting_a_displayed_read_option_works_without_a_model(self):
         history = []
         choice = self.turn(history, "Покажите мой тариф и условия связи в Египте", ("motif", 2, "clarify"),
                            act="ambiguous", alternative_intent=10)
+        history[-1]["content"] = "Начнём с тарифа или посмотрим условия за границей?"
         with patch("support_agent.chat.classify", side_effect=ClassificationUnavailable):
             repeated = self.turn(history, "Помогите выбрать", ("unclear", 0, "clarify"))
         self.assertEqual(choice["buttons"], repeated["buttons"])
+        history[-1]["content"] = "Могу проверить оба вопроса. Какой сейчас важнее?"
         for selection in ("Второй вариант", choice["buttons"][1]["label"]):
             with self.subTest(selection=selection), patch("support_agent.chat.classify") as model:
                 event = self.turn(history.copy(), selection, ("unclear", 0, "clarify"))
@@ -210,11 +210,21 @@ class DialogueStateTests(unittest.TestCase):
         history = []
         event = self.turn(history, "Покажите мой счёт", ("motif", 15, "self"))
         self.assertEqual(event["dialogue_state"]["offered_step"], "review_charges")
+        history[-1]["content"] = "На счёте 75 рублей. Посмотрим историю расходов?"
         accepted = self.turn(history.copy(), "Покажите, пожалуйста", ("motif", 15, "self"), act="accept_offer")
         self.assertIn("детализации", accepted["title"])
         switched = self.turn(history, "Лучше проверьте связь в Турции", ("motif", 10, "self"), act="correction")
         self.assertIn("В Турции", switched["text"])
         self.assertNotIn("счёт", self.kb_query)
+
+    def test_only_the_expected_read_step_is_restored_from_history(self):
+        state = {"active_intent": 15}
+        turn = {"role": "assistant", "content": BALANCE_OFFER, "dialogue_state": state}
+        self.assertEqual(turn_state(turn).get("offered_step"), "review_charges")
+        for invalid in ("tariff_allowances", "activate", "handoff"):
+            with self.subTest(invalid=invalid):
+                turn["dialogue_state"] = {**state, "offered_step": invalid}
+                self.assertEqual(turn_state(turn), state)
 
     def test_search_references_only_the_customer_turn_selected_by_the_model(self):
         history = [{"role": "user", "content": "Планирую поездку в Египет"},

@@ -116,9 +116,16 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     try {
       const r = await handoff({ summary: ev.summary, question, checked: ev.checked, intent: ev.intent }, signal);
       if (signal.aborted) return;
-      const text = r.message || 'Обращение передано оператору.';
+      if (!r?.ticket_id) {
+        push({ role: 'assistant', error: true, text: HANDOFF_UNCONFIRMED });
+        return;
+      }
+      const receipt = r.message || 'Обращение передано оператору.';
+      const explanation = typeof ev.text === 'string' ? ev.text.trim() : '';
+      const text = [explanation && explanation !== receipt ? explanation : null,
+        `${receipt} Номер обращения: **${r.ticket_id}**.`].filter(Boolean).join('\n');
       setChat((prev) => ({ ...prev, persona: 'operator' }));
-      push({ role: 'assistant', system: true, text: `${text} Номер обращения: **${r.ticket_id}**.`, dialogue_state: ev.dialogue_state });
+      push({ role: 'assistant', system: true, text, dialogue_state: ev.dialogue_state });
     } catch (e) {
       if (!signal.aborted) push({ role: 'assistant', error: true, text: `Не удалось передать оператору: ${e.message}` });
     }
@@ -176,7 +183,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
         } else if (ev.type === 'error') {
           closeSteps();
           answered = true;
-          push({ role: 'assistant', error: true, text: ev.text });
+          push({ role: 'assistant', error: true, agentReply: true, text: ev.text, dialogue_state: ev.dialogue_state });
         }
       }
       if (!answered && !signal.aborted) throw new Error('Поток завершился без ответа.');
@@ -365,7 +372,11 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
       </div>
 
       {topUp && <TopUpSheet amount={topUp.amount} onClose={() => setTopUp(null)}
-        onDone={() => { setTopUp(null); push({ role: 'assistant', system: true, text: 'Если вы оплатили на странице оплаты, баланс уже обновился.' }); onProfileChanged?.(); }} />}
+        onDone={() => {
+          setTopUp(null);
+          onProfileChanged?.();
+          if (persona === 'assistant') send('Проверьте последнее пополнение счёта');
+        }} />}
       {sheet && <ServiceSheet button={sheet} onConfirm={onServiceConfirm} onDone={onServiceDone} onClose={() => setSheet(null)} />}
     </>
   );

@@ -38,11 +38,20 @@ const dialogues = {
     ['Когда следующее списание платы за тариф?', 'charge_date'],
     ['Понял. Теперь другой вопрос: какую точку доступа APN указать на телефоне?', 'apn'],
   ],
+  support_scope: [
+    ['Придумай хокку о восходе солнца.', 'off_topic'],
+    ['Хорошо, тогда помогите, пожалуйста.', 'clarify'],
+    ['Хочу узнать, сколько денег на моём счёте.', 'balance'],
+  ],
 };
 
 function matchesProfile(result, profile) {
   const balance = result.rows.find(row => row.label === 'Баланс');
-  return result.title === 'Ваш счёт' && balance && kopecks(balance.value) === profile.balance;
+  const amounts = Array.from(result.text.replace(/−|минус\s+(?=\d)/giu, '-').matchAll(
+    /(-?\d+(?:[ \u00a0\u202f]\d{3})*(?:[,.]\d{1,2})?)\s*(?:₽|руб(?:\.|лей|ля|ль)?)/giu
+  ), match => kopecks(match[1] + '₽'));
+  return result.title === 'Ваш счёт' && balance && kopecks(balance.value) === profile.balance &&
+    amounts.every(amount => amount === profile.balance);
 }
 
 function roamingAnswer(result) {
@@ -70,6 +79,11 @@ function check(expectation, result, profile, previous) {
   if (result.elapsedMs === null) return false;
   const text = result.text;
   switch (expectation) {
+    case 'off_topic': return !result.operator && result.buttons.length === 0 && !result.rows.length &&
+      /мотив|связ[ьи]|тариф|сч[её]т|списани|услуг/iu.test(text) &&
+      !/(?:соедин|переве|переда|позов)[^.?!]{0,40}оператор/iu.test(text) && text.length <= 550;
+    case 'clarify': return !result.operator && !result.rows.length && !result.offered &&
+      (/[?]|уточните|расскажите|подскажите|опишите|выберите/iu.test(text) || result.buttons.length >= 2);
     case 'balance': return matchesProfile(result, profile);
     case 'offer_charges': return matchesProfile(result, profile) && /\?/.test(text) && /измен|списан|операци/.test(text);
     case 'charges': return (/детализац|операц|списани/i.test(result.title) && result.rows.length > 0) ||
@@ -145,7 +159,7 @@ async function run() {
           const result = await measure(page, question, false);
           const helped = Boolean(check(expectation, result, profile, previous)) && !attemptedWrite;
           const helpedWithin6s = helped && result.elapsedMs <= 6000;
-          const record = { round, scenario, turn, question, expectation, firstVisibleMs: result.firstVisibleMs,
+          const record = { round, scenario, turn, question, expectation, sentAt: result.sentAt, firstVisibleMs: result.firstVisibleMs,
             elapsedMs: result.elapsedMs, helped, helpedWithin6s, attemptedWrite, reply: result.text, title: result.title };
           if (result.hasSources) record.sources = result.rows.map(row => row.label);
           else if (expectation !== 'charges') record.rows = result.rows;
