@@ -9,6 +9,7 @@ export const STAND_URL = (RAW_URL === undefined ? 'http://localhost:8080' : RAW_
 const CLIENT_ID = process.env.REACT_APP_CLIENT_ID || 'demo';
 const CLIENT_SECRET = process.env.REACT_APP_CLIENT_SECRET || 'demo';
 const KEY = 'motiv_stand_session';
+const CHAT_KEY = 'motiv_chat_history';
 
 // Ошибка стенда: { status, code, message } — тексты можно показывать абоненту.
 export class StandError extends Error {
@@ -53,6 +54,27 @@ function msisdnFromJwt(t) {
 export const getSession = () => session;
 export const getToken = () => (session ? session.access_token : null);
 
+export function loadChat() {
+  if (!session?.msisdn) return null;
+  try {
+    const chat = JSON.parse(window.sessionStorage.getItem(CHAT_KEY));
+    if (chat?.subscriber !== session.msisdn || !Array.isArray(chat.messages)) return null;
+    return { messages: chat.messages, persona: chat.persona };
+  } catch {
+    return null;
+  }
+}
+
+export function saveChat(messages, persona) {
+  if (!session?.msisdn) return;
+  try {
+    if (messages.length === 0) window.sessionStorage.removeItem(CHAT_KEY);
+    else window.sessionStorage.setItem(CHAT_KEY, JSON.stringify({
+      subscriber: session.msisdn, messages, persona,
+    }));
+  } catch { /* хранилище недоступно — история остаётся в памяти */ }
+}
+
 async function tokenRequest(params) {
   const r = await fetch(`${STAND_URL}/oauth/token`, {
     method: 'POST',
@@ -69,11 +91,16 @@ async function tokenRequest(params) {
 
 export async function login(msisdn, password) {
   const t = await tokenRequest({ grant_type: 'password', username: msisdn, password });
-  save({ access_token: t.access_token, refresh_token: t.refresh_token, msisdn: msisdnFromJwt(t.access_token) });
+  save({
+    access_token: t.access_token,
+    refresh_token: t.refresh_token,
+    msisdn: msisdnFromJwt(t.access_token) ?? msisdn,
+  });
   return session;
 }
 
 export function logout() {
+  try { window.sessionStorage.removeItem(CHAT_KEY); } catch { /* хранилище недоступно */ }
   save(null);
   if (new URLSearchParams(window.location.search).get('token')) window.location.search = '';
 }

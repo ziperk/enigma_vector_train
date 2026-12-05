@@ -83,9 +83,11 @@ export default function App() {
               <TabBar active="support" onNavigate={setScreen} />
             </>
           )}
-          {authed && screen === 'chat' && (
-            <ChatScreen seed={seed} onConsumeSeed={() => setSeed(null)} onBack={() => setScreen(prev)}
-              onProfileChanged={loadProfile} />
+          {authed && (
+            <div style={{ display: screen === 'chat' ? 'contents' : 'none' }}>
+              <ChatScreen active={screen === 'chat'} seed={seed} onConsumeSeed={() => setSeed(null)}
+                onBack={() => setScreen(prev)} onProfileChanged={loadProfile} />
+            </div>
           )}
           {topUp && <TopUpSheet onClose={() => setTopUp(false)} onDone={() => { setTopUp(false); loadProfile(); }} />}
           {menu && <AccountMenu onClose={() => setMenu(false)} onChanged={loadProfile} onLogout={() => { setMenu(false); logout(); }} />}

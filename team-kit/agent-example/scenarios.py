@@ -6,7 +6,7 @@ from decimal import Decimal, DecimalException, ROUND_CEILING
 
 import httpx
 
-from classifier import classify
+from classifier import classify, model_context
 
 STAND_URL = os.getenv("STAND_URL", "http://localhost:8080").rstrip("/")
 LOGIN = {"type": "error", "text": "Войдите в приложение заново."}
@@ -240,22 +240,7 @@ def kb_card(results, question, intent):
     return {"type": "card", "title": "Из базы знаний МОТИВ", "rows": rows, "buttons": [offer]}
 
 
-# Для выбора этих сценариев модели не нужны номера, коды и денежные суммы.
 PHONE = re.compile(r"(?<!\d)(?:[78][\s().-]*)?9(?:[\s().-]*\d){9}(?!\d)")
-SECRET = re.compile(r"(?i)bearer\s+\S+|[\w.-]+@[\w.-]+|[a-z0-9_.=-]{24,}|\d(?:[\s().-]*\d)*")
-
-
-def model_context(request: str, history: list[dict[str, str]], bearer: str) -> dict:
-    def clean(value: str) -> str:
-        return SECRET.sub("[скрыто]", value.replace(bearer, "[скрыто]"))
-
-    return {
-        "message": clean(request),
-        "history": [
-            {"role": turn["role"], "content": clean(turn["content"])[-1000:]}
-            for turn in history[-8:]
-        ],
-    }
 
 
 def balance_card(profile: dict) -> dict:
@@ -363,7 +348,7 @@ async def handle(request: str, history: list[dict[str, str]], authorization: str
         if route.topic == "unclear" or route.decision == "clarify":
             yield CLARIFY
             return
-        previous = next((turn["content"] for turn in reversed(history[-8:]) if turn["role"] == "user"), "")
+        previous = next((turn["content"] for turn in reversed(history) if turn["role"] == "user"), "")
         refers_to_previous = re.search(r"\b(?:этот|этого|этом|тот же|того же|по нему|на нём)\b", request, re.I)
         if PHONE.search(request) or (refers_to_previous and PHONE.search(previous)):
             # Профиль выбирается только по токену. Уточняем, если номер указан явно.

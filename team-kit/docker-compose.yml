@@ -20,4 +20,5 @@ services:
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-}
+      CHAT_HISTORY_MAX_TURNS: ${CHAT_HISTORY_MAX_TURNS:-16}
     ports: ["8000:8000"]
