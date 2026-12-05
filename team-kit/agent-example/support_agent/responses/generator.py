@@ -28,6 +28,8 @@ LIMITATION = re.compile(r"\b(?:при|кроме|только|без|если|з
 OFFER_TERMS = {"review_charges": ("измен", "списа", "операци", "расход"),
                "charge_terms": ("списа", "абонплат", "абонентск", "оплат"),
                "tariff_allowances": ("вход", "пакет", "включ", "состав")}
+PAYMENT_FOLLOWUP = re.compile(r"пополн|внес|внёс|плат[её]ж|оплат|зачисл|перевод", re.I)
+PAYMENT_DETAIL = re.compile(r"\b(?:когда|дат\w*|день|числ[аеоу]|сумм\w*|сколько)\b", re.I)
 # Карточка уже отрисовала значения. Вводная может только обозначить вид данных или предложить посмотреть их.
 CARD_WORDS = set("вот ниже здесь перед вами сейчас ваш ваши вашего вашему вашем по на в с и из к что какие "
                  "именно видны указаны указано указана показаны показано показан отражены для данные информация "
@@ -51,7 +53,9 @@ PROMPT = (
     "она не подтверждает обстоятельства, состояние счёта или выполнение действий. "
     "Верни один JSON-объект только с запрошенными полями. text — слова абоненту, summary — резюме оператору "
     "только с вопросом клиента: перечень выполненных проверок уже приложен отдельно. Если запрошен follow_up, "
-    "переформулируй предложенный следующий шаг отдельно; в text его не повторяй. "
+    "сформулируй следующий шаг отдельно с учётом текущего запроса и истории; в text его не повторяй. "
+    "Привяжи уточнение к детали, важной для клиента, и не задавай вопрос, на который он уже ответил. "
+    "Следуй цели следующего шага и сохрани предусмотренное действие, если оно предложено. "
     "В уточнении сохрани смысл и варианты, включая их порядок. Не подсказывай, какой вариант выбрать. "
     "Если тема посторонняя, только поясни границы поддержки МОТИВ. Не предлагай оператора. "
     "Если нет внятного запроса, задай уточняющий вопрос. При технической ошибке сообщи о ней, не делай выводов по истории. "
@@ -181,7 +185,15 @@ def _plan(event):
             if event.get("collapsible_sources") and event.get("rows"):
                 plan["раздел_справки"] = _public_hint(event["rows"][0]["label"])[:140]
     follow_up = event.get("follow_up") or (pending if fact else None)
-    if follow_up and (kind != "card" or intent != 4):
+    if kind == "card" and intent == 5:
+        fields.append("follow_up")
+        plan["следующий_шаг"] = (
+            "Если клиент проверяет зачисление конкретного платежа, задай один короткий вопрос о недостающей "
+            "дате или сумме пополнения. Если значение скрыто, но из контекста понятно, что клиент его уже указал, "
+            "считай эту деталь известной. Если клиент просил только историю платежей или обе детали уже известны, "
+            "верни null. Не утверждай, что платёж зачислен или отсутствует."
+        )
+    elif follow_up and (kind != "card" or intent != 4):
         fields.append("follow_up")
         plan["следующий_шаг"] = _public_hint(follow_up)
     plan["поля"] = fields
@@ -210,12 +222,7 @@ def _question(candidate, target):
     return (candidate.endswith("?") and (not words or any(word in candidate.lower().replace("ё", "е") for word in words)))
 
 
-def _apply(event, plan, fact, answer):
-    if not isinstance(answer, dict) or "text" not in answer or answer.keys() - {"text", "follow_up", "summary"}:
-        raise InvalidReply("fields")
-    if event["type"] == "handoff" and "summary" not in answer:
-        raise InvalidReply("fields")
-    text = answer["text"]
+def _reply_text(event, plan, fact, text):
     if not isinstance(text, str):
         raise InvalidReply("text")
     text = text.strip()
@@ -261,18 +268,44 @@ def _apply(event, plan, fact, answer):
         if not positions or min(positions) <= previous_position:
             raise InvalidReply("options")
         previous_position = min(positions)
+    return text
+
+
+def _apply_follow_up(result, follow):
+    state = result.get("dialogue_state") or {}
+    target = result.get("follow_up") or state.get("pending_question")
+    offer = state.get("offered_step")
+    if not target:
+        # У карточки платежей вопрос нужен только при нехватке сведений.
+        if (_safe_text(follow) and re.fullmatch(r"[^.!?\n]+\?", follow.strip())
+                and PAYMENT_FOLLOWUP.search(follow) and PAYMENT_DETAIL.search(follow)):
+            return {**result, "follow_up": follow.strip()}
+        return result
+    if (not _safe_text(follow) or (target.endswith("?") and not _question(follow.strip(), target))
+            or (offer in OFFER_TERMS and not any(term in follow.lower() for term in OFFER_TERMS[offer]))):
+        follow = target
+    if result["type"] == "message":
+        return {**result, "text": f"{result['text']} {follow.strip()}"}
+    return {**result, "follow_up": follow.strip()}
+
+
+def _apply(event, plan, fact, answer):
+    if not isinstance(answer, dict) or "text" not in answer or answer.keys() - set(plan["поля"]):
+        raise InvalidReply("fields")
+    if event["type"] == "handoff" and "summary" not in answer:
+        raise InvalidReply("fields")
+    try:
+        text = _reply_text(event, plan, fact, answer["text"])
+    except InvalidReply:
+        if event["type"] == "card" and "follow_up" in plan["поля"]:
+            # Вопрос под карточкой можно показать даже при непригодной вводной.
+            result = _apply_follow_up(event, answer.get("follow_up"))
+            if result != event:
+                return result
+        raise
     result = {**event, "text": text}
     if "follow_up" in plan["поля"]:
-        follow = answer.get("follow_up")
-        target = event.get("follow_up") or event["dialogue_state"]["pending_question"]
-        offer = (event.get("dialogue_state") or {}).get("offered_step")
-        if (not _safe_text(follow) or (target.endswith("?") and not _question(follow.strip(), target))
-                or (offer in OFFER_TERMS and not any(term in follow.lower() for term in OFFER_TERMS[offer]))):
-            follow = target
-        if event["type"] == "message":
-            result["text"] = f"{text} {follow.strip()}"
-        else:
-            result["follow_up"] = follow.strip()
+        result = _apply_follow_up(result, answer.get("follow_up"))
     if event["type"] == "handoff":
         if (not _safe_text(answer["summary"]) or re.search(r"проверил|проверен|подтвержд|установлен", answer["summary"], re.I)
                 or not re.search(r"оператор|специалист|сотрудник|коллег", text, re.I)):
@@ -290,7 +323,7 @@ async def _generate_reply(provider: ModelProvider, client: httpx.AsyncClient, ev
     conversation = context if context["message"] else {"message": "", "history": []}
     request = {"диалог": conversation, "план": plan}
     output_shape = json.dumps(dict.fromkeys(plan["поля"], "…"), ensure_ascii=False)
-    instructions = f"{PROMPT} Формат ответа для этого хода: {output_shape}. Заполни строки, сохрани имена полей."
+    instructions = f"{PROMPT} Формат ответа для этого хода: {output_shape}. Сохрани имена полей и следуй плану."
     body = {"model": provider.model, "response_format": {"type": "json_object"}, "messages": [
         {"role": "system", "content": instructions},
         {"role": "user", "content": json.dumps(request, ensure_ascii=False)},

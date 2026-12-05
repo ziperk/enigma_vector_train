@@ -16,15 +16,10 @@ from ..responses.generator import render_reply
 from ..responses.text import prepare_card
 from ..stand import lookup, lookup_status
 from ..subscriber.internet import INTERNET_INTENTS
-from ..subscriber.operations import LAST_PAYMENT_REQUEST, SHORT_CHARGE
-from ..subscriber.services import requests_promised_payment, service_status_name
 from .diagnosis import OPERATOR_REQUEST, STILL_BROKEN, diagnosis_handoff, previous_diagnosis, seal_diagnosis
-from .planning import choose_topic, resolve_turn, selected_read_topic
-from .routing import (
-    ACTIVATION_CATALOGUE, CONNECTED_SERVICES_REQUEST, DEACTIVATION_CATALOGUE, TOP_UP_REQUEST,
-    charge_period, direct_reply, known_boundary, refers_to_phone, requests_number_retirement,
-)
-from .state import CONNECTED_SERVICES_INTENT, READ_OFFERS, TOPIC_NAMES, TOPIC_QUESTIONS, TOP_UP_INTENT
+from .planning import choose_topic, resolve_turn
+from .routing import direct_reply, known_boundary, match_explicit_route, refers_to_phone
+from .state import READ_OFFERS, TOPIC_NAMES, TOPIC_QUESTIONS
 
 
 def ask_for_request(state: dict | None) -> dict:
@@ -74,55 +69,29 @@ async def plan_turn(subscriber: SubscriberMessage, request: str, history: list[d
     if not subscriber.text:
         yield ask_for_request(state)
         return
-    text = " ".join(subscriber.text.split())
     token = bearer_token(authorization)
     diagnosis = previous_diagnosis(history, token) if token and not subscriber.filtered else None
     if diagnosis:
-        answer = text.strip(" .!?")
+        answer = " ".join(subscriber.text.split()).strip(" .!?")
         still_broken = bool(STILL_BROKEN.fullmatch(answer))
         if still_broken or OPERATOR_REQUEST.fullmatch(answer):
             route = Classification.motif(diagnosis["intent"], "handoff")
             yield {**diagnosis_handoff(diagnosis, still_broken=still_broken), "classification": route.model_dump()}
             return
-    status_service = selection = route = None
-    if not subscriber.filtered:
-        status_service = service_status_name(text)
-        selection = selected_read_topic(text, context)
-        if selection:
-            route = selection
-        elif text == LAST_PAYMENT_REQUEST:
-            route = Classification.motif(5)
-        elif TOP_UP_REQUEST.fullmatch(text):
-            route = Classification.motif(TOP_UP_INTENT)
-        elif CONNECTED_SERVICES_REQUEST.fullmatch(text) or status_service:
-            route = Classification.motif(CONNECTED_SERVICES_INTENT)
-        elif ACTIVATION_CATALOGUE.fullmatch(text):
-            route = Classification.motif(14, "clarify")
-        elif DEACTIVATION_CATALOGUE.fullmatch(text):
-            route = Classification.motif(9, "clarify")
-    if route is None:
+    matched = match_explicit_route(subscriber, context, history)
+    if matched:
+        route = matched.route
+    else:
         try:
             route = await classify(model_client, context)
         except ClassificationUnavailable:
-            route = None
+            if state and state.get("alternative_intent"):
+                yield ask_for_request(state)
+            else:
+                yield {**RETRY_LATER, "dialogue_state": state} if state else RETRY_LATER
+            return
 
-    retiring_number = requests_number_retirement(subscriber.text, state)
-    period = charge_period(subscriber.text, state, history) if not subscriber.filtered else None
-    if retiring_number:
-        route = Classification.motif(6, "handoff")
-    elif period:
-        route = Classification.motif(12)
-    elif not subscriber.filtered and state and state["active_intent"] == 4 and SHORT_CHARGE.fullmatch(subscriber.text):
-        route = Classification.motif(4)
-    elif not subscriber.filtered and not status_service and requests_promised_payment(subscriber.text):
-        route = Classification.motif(14)
-    if route is None:
-        if state and state.get("alternative_intent"):
-            yield ask_for_request(state)
-        else:
-            yield {**RETRY_LATER, "dialogue_state": state} if state else RETRY_LATER
-        return
-
+    period = matched.charge_period if matched else None
     dialogue_act = getattr(route, "dialogue_act", None)
     plan = resolve_turn(route, state)
     if plan.reply is not None:
@@ -142,10 +111,12 @@ async def plan_turn(subscriber: SubscriberMessage, request: str, history: list[d
     route = known_boundary(route, subscriber.text) if not subscriber.filtered else route
     event = direct_reply(route, subscriber.text, context["message"], state,
                          mentions_phone=refers_to_phone(request, history, has_charge_period=bool(period)),
-                         retiring_number=retiring_number)
+                         retiring_number=bool(matched and matched.retiring_number))
     if event is None:
         yield {"type": "status", "label": lookup_status(route.intent_id)}
-        lookup_context = {**context, "message": TOPIC_NAMES[route.intent_id]} if selection else context
+        lookup_context = context
+        if matched and matched.selected_topic:
+            lookup_context = {**context, "message": TOPIC_NAMES[route.intent_id]}
         async with httpx.AsyncClient(timeout=None) as subscriber_client:
             event = await lookup(subscriber_client, route.intent_id, subscriber.text, lookup_context, authorization,
                                  kb_index=kb_index, background=background, last_charge=period == "last",

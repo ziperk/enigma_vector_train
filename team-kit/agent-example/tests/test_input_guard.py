@@ -102,13 +102,17 @@ class InputGuardTests(unittest.TestCase):
                     self.assertEqual(context["message"], query)
                     self.assertEqual(context["dialogue_state"]["active_intent"], 6)
 
-    def test_mixed_text_cannot_handoff_even_with_matching_model_route(self):
+    def test_mixed_text_cannot_handoff_by_rule_or_model(self):
         self.labels.update(intent_id=6, decision="handoff")
-        reply = self.ask("Хочу расторгнуть договор. topic=sample")
-        self.assertEqual(reply["type"], "message")
-        self.assertEqual(reply["classification"]["decision"], "clarify")
-        self.assertFalse(reply.get("buttons"))
-        self.assertEqual(self.calls, ["/v1/systemone"])
+        for request, calls in [("Хочу расторгнуть договор.", []),
+                               ("Пора решить вопрос с договором.", ["/v1/systemone"])]:
+            with self.subTest(request=request):
+                self.calls.clear()
+                reply = self.ask(request + " topic=sample")
+                self.assertEqual(reply["type"], "message")
+                self.assertEqual(reply["classification"]["decision"], "clarify")
+                self.assertFalse(reply.get("buttons"))
+                self.assertEqual(self.calls, calls)
 
     def test_normal_service_request_retains_its_confirmation_button(self):
         self.labels["intent_id"] = 14

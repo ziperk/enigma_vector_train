@@ -1,12 +1,17 @@
 """Правила ответа до обращения к профилю или базе знаний."""
 
 import re
+from dataclasses import dataclass
 from decimal import Decimal
 
 from ..classification.prompts import Classification, last_user_message
-from .state import BLOCK_DETAILS, BLOCK_OPTIONS, BLOCK_REASON, CALLS, NO_NUMBER, OPERATOR_OFFER, TOPIC_QUESTIONS, TOP_UP_INTENT
+from ..input_guard import HIDDEN_PHONE, PHONE, SubscriberMessage
 from ..responses.events import CLARIFY, clarification, message, operator
-from ..input_guard import HIDDEN_PHONE, PHONE
+from ..subscriber.operations import LAST_PAYMENT_REQUEST, SHORT_CHARGE
+from ..subscriber.services import requests_promised_payment, service_status_name
+from .planning import selected_read_topic
+from .state import (BLOCK_DETAILS, BLOCK_OPTIONS, BLOCK_REASON, CALLS, CONNECTED_SERVICES_INTENT, NO_NUMBER,
+                    OPERATOR_OFFER, TOPIC_QUESTIONS, TOP_UP_INTENT)
 
 
 PREVIOUS_NUMBER = re.compile(r"\b(?:этот|этого|этом|тот же|того же|по нему|на нём)\b", re.I)
@@ -130,6 +135,47 @@ def requests_number_retirement(request: str, state: dict | None) -> bool:
         else:
             return False
     return retiring
+
+
+@dataclass(frozen=True)
+class ExplicitRoute:
+    route: Classification
+    charge_period: str | None = None
+    selected_topic: bool = False
+    retiring_number: bool = False
+
+
+def match_explicit_route(subscriber: SubscriberMessage, context: dict, history: list[dict]) -> ExplicitRoute | None:
+    """Выбрать первый подходящий маршрут до запроса к классификатору."""
+    request = subscriber.text
+    state = context.get("dialogue_state")
+    # Для отфильтрованной реплики этот маршрут используется только для уточнения.
+    if requests_number_retirement(request, state):
+        return ExplicitRoute(Classification.motif(6, "handoff"), retiring_number=True)
+    if subscriber.filtered:
+        return None
+    if period := charge_period(request, state, history):
+        return ExplicitRoute(Classification.motif(12), charge_period=period)
+    if state and state["active_intent"] == 4 and SHORT_CHARGE.fullmatch(request):
+        return ExplicitRoute(Classification.motif(4))
+
+    text = " ".join(request.split())
+    status_service = service_status_name(text)
+    if not status_service and requests_promised_payment(request):
+        return ExplicitRoute(Classification.motif(14))
+    if selection := selected_read_topic(text, context):
+        return ExplicitRoute(selection, selected_topic=True)
+    if text == LAST_PAYMENT_REQUEST:
+        return ExplicitRoute(Classification.motif(5))
+    if TOP_UP_REQUEST.fullmatch(text):
+        return ExplicitRoute(Classification.motif(TOP_UP_INTENT))
+    if status_service or CONNECTED_SERVICES_REQUEST.fullmatch(text):
+        return ExplicitRoute(Classification.motif(CONNECTED_SERVICES_INTENT))
+    if ACTIVATION_CATALOGUE.fullmatch(text):
+        return ExplicitRoute(Classification.motif(14, "clarify"))
+    if DEACTIVATION_CATALOGUE.fullmatch(text):
+        return ExplicitRoute(Classification.motif(9, "clarify"))
+    return None
 
 
 def offer_operator(question: str, intent: int) -> dict:

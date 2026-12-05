@@ -8,7 +8,6 @@ from ..dialogue.state import BALANCE_OFFER, CHARGE_TERMS_OFFER, CONNECTED_SERVIC
 CARD_FOLLOWUPS = {
     2: TARIFF_OFFER,
     4: "Если хотите оспорить списание, позовите оператора.",
-    5: "Какое пополнение вы хотите проверить подробнее?",
     15: BALANCE_OFFER,
 }
 TARIFF_DISPLAY = re.compile(r"не\s+(?:отображ|показы|видн|виж|тот)|(?:друг|неверн)\w*\s+тариф", re.I)

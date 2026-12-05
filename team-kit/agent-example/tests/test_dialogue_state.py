@@ -151,7 +151,11 @@ class DialogueStateTests(unittest.TestCase):
 
     def test_confirming_charge_terms_does_not_repeat_date_card(self):
         history = []
-        first = self.turn(history, "Когда списание по тарифу?", ("motif", 12, "self"))
+        with patch("support_agent.dialogue.chat.classify", side_effect=ClassificationUnavailable) as classify:
+            first = self.turn(history, "Когда списание по тарифу?", ("motif", 12, "self"))
+            previous = self.turn(history.copy(), "Предыдущее", ("motif", 12, "self"))
+        classify.assert_not_awaited()
+        self.assertIn({"label": "Последнее списание", "value": "20.11.2026"}, previous["rows"])
         self.assertIn("условиями", first["follow_up"])
         second = self.turn(history, "Да, расскажите", ("motif", 12, "self"), act="accept_offer")
         self.assertEqual(second["type"], "message")
@@ -162,7 +166,9 @@ class DialogueStateTests(unittest.TestCase):
         history = []
         first = self.turn(history, "За что списали деньги?", ("motif", 4, "self"))
         self.assertEqual(len(first["rows"]), 3)
-        second = self.turn(history, "за звонок", ("motif", 4, "clarify"), act="unanswered")
+        with patch("support_agent.dialogue.chat.classify", side_effect=ClassificationUnavailable) as classify:
+            second = self.turn(history, "за звонок", ("motif", 4, "clarify"), act="unanswered")
+        classify.assert_not_awaited()
         self.assertEqual(second["rows"], [{"label": "Звонок", "value": "13,00 ₽"}])
         self.assertEqual(second["follow_up"], first["follow_up"])
         self.assertEqual(first["follow_up"], "Если хотите оспорить списание, позовите оператора.")
@@ -262,8 +268,10 @@ class DialogueStateTests(unittest.TestCase):
                 self.assertEqual(again["dialogue_state"]["knowledge_turn"], 2)
 
     def test_deferred_payment_alias_gets_a_specific_answer(self):
-        event = self.turn([], "Здравствуйте, как отложеный платёж взять? Надо 720 руб.",
-                          ("motif", 14, "clarify"))
+        with patch("support_agent.dialogue.chat.classify", side_effect=ClassificationUnavailable) as classify:
+            event = self.turn([], "Здравствуйте, как отложеный платёж взять? Надо 720 руб.",
+                              ("motif", 14, "clarify"))
+        classify.assert_not_awaited()
         self.assertEqual(event["classification"]["decision"], "self")
         self.assertIn("обещанный платёж", event["text"])
         self.assertNotIn("точное название", event["text"])
@@ -329,8 +337,9 @@ class DialogueStateTests(unittest.TestCase):
 
     def test_unavailable_models_cannot_lose_explicit_retirement(self):
         history = self.blocking_question()
-        with patch("support_agent.dialogue.chat.classify", side_effect=ClassificationUnavailable):
+        with patch("support_agent.dialogue.chat.classify", side_effect=ClassificationUnavailable) as classify:
             event = self.turn(history, "Он мне больше не нужен.", ("motif", 6, "handoff"))
+        classify.assert_not_awaited()
         self.assertEqual(event["type"], "handoff")
 
     def test_refusals_with_other_objects_and_withdrawals_do_not_trigger_retention(self):

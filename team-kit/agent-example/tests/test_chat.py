@@ -704,7 +704,8 @@ class ChatTests(unittest.TestCase):
                 self.route = ("motif", intent, "self") if intent else ("unclear", 0, "clarify")
                 event = self.ask(question)
                 self.assertEqual({key: event[key] for key in expected}, expected)
-                self.assertEqual(self.calls, ["/v1/systemone"] + ([endpoint] if endpoint else []))
+                classifier_calls = [] if intent == 12 else ["/v1/systemone"]
+                self.assertEqual(self.calls, classifier_calls + ([endpoint] if endpoint else []))
                 if intent in (9, 14):
                     button = event["buttons"][0]
                     self.assertEqual(button["kind"], "service")
@@ -841,7 +842,7 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(event["type"], event_type)
                 self.assertEqual(event["classification"], {"topic": "motif", "intent_id": 6, "decision": decision})
                 self.assertIn(expected, event["summary" if event_type == "handoff" else "text"])
-                self.assertEqual(self.calls, ["/v1/systemone"])
+                self.assertEqual(self.calls, [] if event_type == "handoff" else ["/v1/systemone"])
 
     def test_number_block_handoff_without_cancellation(self):
         self.route = ("motif", 6, "handoff")

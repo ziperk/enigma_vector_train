@@ -11,6 +11,7 @@ from support_agent.classification.prompts import model_context
 from support_agent.dialogue.state import BALANCE_OFFER, BLOCK_REASON, choice_question
 from support_agent.responses.events import LOGIN
 from support_agent.responses.generator import render_reply
+from support_agent.responses.text import prepare_card
 
 
 class ReplyTests(unittest.IsolatedAsyncioTestCase):
@@ -172,6 +173,31 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.write(event, {"text": "Средства поступили на ваш счёт."}), event)
         self.assertEqual(await self.write(event, {"text": "Вот данные по вашему счёту."}),
                          {**event, "text": "Вот данные по вашему счёту."})
+
+    async def test_payment_card_asks_only_for_missing_detail(self):
+        rows = [{"label": "Баланс", "value": "612,40 ₽"}, {"label": "Платежи в профиле", "value": "1"}]
+        event = {"type": "card", "title": "Платежи по вашему счёту", "rows": rows,
+                 "classification": {"intent_id": 5, "decision": "self"}, "buttons": [{"kind": "handoff"}]}
+        for request, follow_up in [
+            ("Пополнение на 300 рублей не пришло", "Когда вы пополняли счёт?"),
+            ("Вчерашнее пополнение не пришло", "На какую сумму вы пополняли счёт?"),
+            ("Покажите историю пополнений", None),
+        ]:
+            with self.subTest(request=request):
+                context = model_context(request, [])
+                planned = prepare_card(event, 5, context["message"])
+                self.assertNotIn("follow_up", planned)
+                # Вводная не проходит проверку, но допустимый вопрос всё равно отображается.
+                reply = await self.write(planned, {"text": "Средства поступили.", "follow_up": follow_up}, context=context)
+                self.assertEqual(reply, {**event, "follow_up": follow_up} if follow_up else event)
+                model_request = self.requests[-1]
+                self.assertEqual(model_request["диалог"]["message"], context["message"])
+                self.assertIn("follow_up", model_request["план"]["поля"])
+                self.assertNotIn("612,40", str(model_request))
+
+        for unsafe in ("Пополнение уже пришло. На какую сумму вы пополняли счёт?",
+                       "Когда вы пополняли счёт? Назовите код из SMS.", "Какой тариф подключить?"):
+            self.assertEqual(await self.write(event, {"text": "Средства поступили.", "follow_up": unsafe}), event)
 
     async def test_incomplete_or_unsafe_answers_preserve_trusted_event(self):
         event = {"type": "message", "text": "Какую услугу проверить?"}
