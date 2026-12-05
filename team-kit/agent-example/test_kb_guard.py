@@ -29,6 +29,15 @@ class KnowledgeCardGuardTests(unittest.TestCase):
         self.assertEqual(event["dialogue_state"]["active_intent"], 10)
         self.assertTrue(event["dialogue_state"]["pending_question"])
 
+    def test_apn_settings_outrank_an_app_that_mentions_android_and_settings(self):
+        articles = [
+            {"title": "Мобильное приложение", "text": "В Android можно настроить вход по PIN."},
+            {"title": "Пакет интернета", "text": "Точки доступа (APN): любые."},
+            {"title": "Мобильный Интернет", "section": "Особенности", "text": "APN: inet.ycc.ru"},
+        ]
+        event = kb_card(validated_articles(articles), "Как настроить APN на Android?", 11)
+        self.assertEqual(event["rows"], [{"label": "Мобильный Интернет · Особенности", "value": "APN: inet.ycc.ru"}])
+
 
 class KnowledgeSearchTests(unittest.IsolatedAsyncioTestCase):
     async def search(self, respond, *, remaining=1, index=None):

@@ -1,3 +1,5 @@
+import { redactChatText } from './chatPrivacy';
+
 const MAX_USER_MESSAGES = 20;
 const MAX_HISTORY_LENGTH = 200;
 const MAX_TURN_LENGTH = 8000;
@@ -5,20 +7,24 @@ const MAX_TURN_LENGTH = 8000;
 export const asHistoryText = (message) => message.text
   || (message.card ? [message.card.title, ...(message.card.rows || []).map((r) => `${r.label}: ${r.value}`)].filter(Boolean).join('\n') : '');
 
-export function buildRequestHistory(messages) {
+export function buildRequestHistory(messages, secrets) {
   const turns = [];
   let userMessages = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
     if (message.steps || message.error || (message.role !== 'assistant' && message.role !== 'user')) continue;
-    const content = String(asHistoryText(message)).trim();
+    const content = redactChatText(String(asHistoryText(message)).trim(), secrets);
     if (!content) continue;
 
     const turn = {
       role: message.role,
       content: content.length <= MAX_TURN_LENGTH ? content : Array.from(content).slice(0, MAX_TURN_LENGTH).join(''),
     };
-    if (message.role === 'assistant' && message.dialogue_state) turn.dialogue_state = message.dialogue_state;
+    if (message.role === 'assistant' && message.dialogue_state) {
+      const { active_intent, pending_question } = message.dialogue_state;
+      turn.dialogue_state = { active_intent };
+      if (pending_question != null) turn.dialogue_state.pending_question = redactChatText(pending_question, secrets);
+    }
     turns.push(turn);
     if (turn.role === 'user' && ++userMessages === MAX_USER_MESSAGES) break;
   }

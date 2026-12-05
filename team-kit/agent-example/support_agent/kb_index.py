@@ -20,7 +20,7 @@ _SYNONYMS = {"инет": "интернет", "цен": "стоимость", "ц
 _EXACT_ONLY = re.compile(r"\d|\b(?:не|нет|без|кроме|только|или|вместо|исключая)\b")
 
 
-def _terms(text: str) -> list[str]:
+def search_terms(text: str) -> list[str]:
     terms = []
     for word in _WORD.findall(text.casefold().replace("ё", "е")):
         if word in _STOP:
@@ -96,7 +96,7 @@ class KnowledgeIndex:
             # Не сопоставляем запрос с неполной выдачей, если она превышает бюджет кэша.
             if len(title) + len(section) + len(body) > 4096 or len(str(article.get("article_id", ""))) > 256:
                 return
-            terms = _terms(title + " " + section) * 2 + _terms(body)
+            terms = search_terms(title + " " + section) * 2 + search_terms(body)
             fragments.append(_Fragment(article, _vector(terms)))
         if not fragments:
             return
@@ -126,7 +126,7 @@ class KnowledgeIndex:
 
         if not batches or _EXACT_ONLY.search(query.casefold()):
             return []
-        query_vector = _vector(_terms(query))
+        query_vector = _vector(search_terms(query))
         if len(query_vector) < 2 or not (query_vector.keys() - _GENERIC):
             return []
         matches = {}

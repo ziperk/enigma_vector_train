@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { runAgent } from '../agent';
 import { asHistoryText, buildRequestHistory } from '../chatHistory';
-import { getSessionSignal, getToken, handoff, loadChat, saveChat, withToken } from '../stand';
+import { redactChatText } from '../chatPrivacy';
+import { chatSecrets, getSessionSignal, getToken, handoff, loadChat, saveChat, withToken } from '../stand';
 import { IconBack, IconBot, IconSend, IconCopy, IconCheck } from '../icons';
 import Hourglass from '../components/Hourglass';
 import ServiceSheet from '../components/ServiceSheet';
@@ -85,22 +86,25 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     ...prev, messages: prev.messages.map((m) => (m.id === id ? fn(m) : m)),
   }));
 
-  const doHandoff = useCallback(async (ev, signal) => {
+  const doHandoff = useCallback(async (ev, signal, fallbackQuestion) => {
     if (signal.aborted) return;
-    const question = ev.question || [...messagesRef.current].reverse().find((m) => m.role === 'user')?.text || '';
+    const question = ev.question || fallbackQuestion || [...messagesRef.current].reverse().find((m) => m.role === 'user')?.text || '';
     try {
-      const r = await handoff({ summary: ev.summary || '', question, checked: ev.checked || null, intent: ev.intent ?? null }, signal);
+      const r = await handoff({ summary: ev.summary, question, checked: ev.checked, intent: ev.intent }, signal);
       if (signal.aborted) return;
+      const text = r.message || 'Обращение передано оператору.';
       setChat((prev) => ({ ...prev, persona: 'operator' }));
-      push({ role: 'assistant', system: true, text: `${r.message} Номер обращения: **${r.ticket_id}**.`, dialogue_state: ev.dialogue_state });
+      push({ role: 'assistant', system: true, text: `${text} Номер обращения: **${r.ticket_id}**.`, dialogue_state: ev.dialogue_state });
     } catch (e) {
       if (!signal.aborted) push({ role: 'assistant', error: true, text: `Не удалось передать оператору: ${e.message}` });
     }
   }, []);
 
   const send = useCallback(async (raw) => {
-    const text = (raw !== undefined ? raw : input).trim();
-    if (!text || text.length > MAX_MESSAGE_LENGTH || busy) return;
+    const entered = (raw !== undefined ? raw : input).trim();
+    if (!entered || entered.length > MAX_MESSAGE_LENGTH || busy) return;
+    const secrets = chatSecrets();
+    const text = Array.from(redactChatText(entered, secrets)).slice(0, MAX_MESSAGE_LENGTH).join('');
     setInput('');
     push({ role: 'user', text });
 
@@ -116,7 +120,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     let awaitingHandoff = false;
     const closeSteps = () => { if (stepsId) patch(stepsId, (m) => ({ ...m, done: true })); };
     const receive = async (signal) => {
-      const history = buildRequestHistory(messagesRef.current);
+      const history = buildRequestHistory(messagesRef.current, secrets);
       for await (const ev of runAgent({ message: text, history, token: getToken(), signal })) {
         if (signal.aborted) return;
         setWaiting(false);
@@ -139,7 +143,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
         } else if (ev.type === 'handoff') {
           closeSteps();
           awaitingHandoff = true;
-          await doHandoff(ev, signal);
+          await doHandoff(ev, signal, text);
           if (!signal.aborted) {
             awaitingHandoff = false;
             answered = true;
