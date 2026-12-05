@@ -14,6 +14,10 @@ import scenarios
 class ChatTests(unittest.TestCase):
     def setUp(self):
         self.calls = []
+        self.timeout = False
+        self.confidences = {}
+        self.enterContext(patch.dict(os.environ, FALLBACK_LLM_BASE_URL="", FALLBACK_LLM_MODEL="",
+                                     JEV_MIN_CONFIDENCE=""))
         self.route = ("motif", "intent_15", "self")
         self.profile = httpx.Response(200, json={
             "billing": {"balance": [{"sum": "100.01"}, {"sum": -0.1}]}
@@ -37,15 +41,23 @@ class ChatTests(unittest.TestCase):
                 self.assertNotIn("subscriber-token", request.url.params["q"])
                 return httpx.Response(200, json=self.kb)
             return self.profile
+        if request.url.host == "fallback.test":
+            self.assertEqual(request.headers["Authorization"], "Bearer backup-key")
+            payload = json.loads(request.content)
+            self.assertEqual(json.loads(payload["messages"][-1]["content"]), self.context)
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(self.backup)}}]})
         self.assertEqual(request.headers["Authorization"], "Bearer model-key")
         payload = json.loads(request.content)
         self.assertNotIn("subscriber-token", str(payload))
         self.assertNotIn("456789", str(payload))
         self.assertNotIn("9000000002", str(payload))
+        self.context = payload["state"]
+        if self.timeout:
+            raise httpx.ReadTimeout("timeout")
         fields = ("topic", "intent_id", "decision")
         self.assertEqual(set(payload["questions"]), set(fields))
         return httpx.Response(200, json={"answers": {
-            field: {"type": "choice", "choice": value}
+            field: {"type": "choice", "choice": value, "confidence": self.confidences.get(field)}
             for field, value in zip(fields, self.route)
         }})
 
@@ -59,7 +71,72 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(events[0]["type"], "status")
         return events[-1]
 
+    def enable_backup(self):
+        self.enterContext(patch.dict(os.environ, FALLBACK_LLM_BASE_URL="https://fallback.test/v1",
+                                     FALLBACK_LLM_MODEL="backup", FALLBACK_LLM_API_KEY="backup-key"))
+        self.backup = {"topic": "motif", "intent_id": 15, "decision": "self"}
+
+    def test_timeout_uses_backup(self):
+        self.enable_backup()
+        self.timeout = True
+        self.assertEqual(self.ask("Баланс")["title"], "Ваш счёт")
+        self.assertEqual(self.calls, ["/v1/systemone", "/v1/chat/completions", "/profile"])
+
+    def test_confidence_uses_backup_below_threshold(self):
+        self.enable_backup()
+        for field in ("topic", "intent_id", "decision"):
+            for confidence, uses_backup in [(0.74, True), (0.75, False)]:
+                with self.subTest(field=field, confidence=confidence):
+                    self.calls.clear()
+                    self.confidences = {field: confidence}
+                    self.assertEqual(self.ask("Баланс")["title"], "Ваш счёт")
+                    expected = ["/v1/systemone"]
+                    if uses_backup:
+                        expected.append("/v1/chat/completions")
+                    self.assertEqual(self.calls, [*expected, "/profile"])
+
+    def test_irrelevant_confidence_does_not_use_backup(self):
+        self.enable_backup()
+        self.route = ("off_topic", "intent_0", "handoff")
+        self.confidences = {"topic": 0.9, "intent_id": 0.1, "decision": 0.1}
+        self.assertEqual(self.ask("Посоветуй фильм")["type"], "message")
+        self.assertEqual(self.calls, ["/v1/systemone"])
+
+    def test_invalid_labels_and_budget(self):
+        self.enable_backup()
+        self.route = ("motif", "intent_99", "self")
+        self.backup["intent_id"] = "15"
+        self.assertEqual(self.ask("Баланс"), scenarios.CLARIFY)
+        self.assertEqual(self.calls, ["/v1/systemone", "/v1/chat/completions"])
+        self.calls.clear()
+        with patch("classifier.HANDLER_RESERVE", 6):
+            self.assertEqual(self.ask("Баланс"), scenarios.CLARIFY)
+        self.assertEqual(self.calls, [])
+
+    def test_valid_routes_skip_backup(self):
+        self.enable_backup()
+        for topic, decision in [("off_topic", "handoff"), ("unclear", "clarify"),
+                                ("motif", "clarify"), ("motif", "handoff")]:
+            self.calls.clear()
+            self.route = (topic, "intent_0", decision)
+            self.assertEqual(self.ask("Вопрос")["type"], "message")
+            self.assertEqual(self.calls, ["/v1/systemone"])
+
+    def test_backup_service_permissions(self):
+        self.enable_backup()
+        self.timeout = True
+        self.backup["intent_id"] = 14
+        for allowed in (True, False):
+            self.calls.clear()
+            self.profile = httpx.Response(200, json={"available_services": [
+                {"id": 1740, "name": "3 ГБ", "is_active": False, "can_activate": allowed}
+            ]})
+            button = self.ask("Подключи 3 ГБ")["buttons"][0]
+            self.assertEqual(button["kind"], "service" if allowed else "handoff")
+            self.assertEqual(self.calls, ["/v1/systemone", "/v1/chat/completions", "/profile"])
+
     def test_balance(self):
+        self.enable_backup()
         card = self.ask("Сколько денег на счёте?")
         self.assertEqual(self.calls, ["/v1/systemone", "/profile"])
         self.assertEqual(card["type"], "card")

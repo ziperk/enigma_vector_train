@@ -2,6 +2,7 @@
 import asyncio
 import os
 import re
+from time import monotonic
 from decimal import Decimal, DecimalException, ROUND_CEILING
 
 import httpx
@@ -341,6 +342,7 @@ def profile_event(intent, profile, request, question):
 
 
 async def handle(request: str, history: list[dict[str, str]], authorization: str):
+    deadline = monotonic() + 6
     auth = re.fullmatch(r"(?i)Bearer +([A-Za-z0-9._~+/=-]+)", authorization)
     if not auth:
         yield LOGIN
@@ -351,7 +353,7 @@ async def handle(request: str, history: list[dict[str, str]], authorization: str
     question = context["message"]
     async with httpx.AsyncClient(timeout=5) as client:
         try:
-            route = await asyncio.wait_for(classify(client, context), 5)
+            route = await classify(client, context, deadline=deadline)
         except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, KeyError, IndexError, TypeError):
             yield CLARIFY
             return
@@ -370,9 +372,20 @@ async def handle(request: str, history: list[dict[str, str]], authorization: str
             yield message("Могу проверить только ваш счёт. Повторите вопрос без номера.")
             return
 
-        refund = intent == 4 and re.search(r"верн(?:ите|уть|и)\b|возврат\w*|возмест\w*", request, re.I)
-        if route.decision == "handoff" or refund:
-            yield operator(question, intent, "Обращение требует проверки оператором.")
+        refund = intent in (4, 5) and re.match(
+            r"^(?:пожалуйста[, ]+)?(?:верните|верни|прошу вернуть|хочу вернуть|"
+            r"требую возврата|оформите возврат)\s+"
+            r"(?:(?:мне|мои|ошибочный|списанные)\s+)*(?:деньги|денег|средств\w*|плат[её]ж\w*|списанное)\b",
+            request, re.I,
+        )
+        if refund:
+            yield operator(question, intent, "Абонент просит проверить возврат средств.")
+            return
+        if route.decision == "handoff":
+            # Одной метки модели недостаточно для создания обращения.
+            yield message("Передать вопрос оператору?", [
+                operator(question, intent, "Абонент запросил помощь оператора.", offer=True)
+            ])
             return
         if intent == 0:
             yield CLARIFY
@@ -398,20 +411,23 @@ async def handle(request: str, history: list[dict[str, str]], authorization: str
                 query = f"{KB_TOPICS[intent]} {question}"
                 if len(question.split()) <= 4 and prior:
                     query += f" {prior}"
-                response = await client.get(
-                    f"{STAND_URL}/kb/search", headers=headers, params={"q": query[:500], "limit": 5}
+                response = await asyncio.wait_for(
+                    client.get(f"{STAND_URL}/kb/search", headers=headers, params={"q": query[:500], "limit": 5}),
+                    deadline - monotonic(),
                 )
                 response.raise_for_status()
                 event = kb_card(response.json()["results"], question, intent)
             else:
-                response = await client.get(f"{STAND_URL}/profile", headers=headers)
+                response = await asyncio.wait_for(
+                    client.get(f"{STAND_URL}/profile", headers=headers), deadline - monotonic()
+                )
                 response.raise_for_status()
                 event = profile_event(intent, response.json(parse_float=Decimal), request, question)
         except httpx.HTTPStatusError as exc:
             yield LOGIN if exc.response.status_code == 401 else (
                 {"type": "error", "text": "База знаний сейчас недоступна."} if in_kb else PROFILE_ERROR
             )
-        except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError, AttributeError, DecimalException):
+        except (TimeoutError, httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError, AttributeError, DecimalException):
             yield {"type": "error", "text": "База знаний сейчас недоступна."} if in_kb else PROFILE_ERROR
         else:
             yield event
