@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import httpx
 
+from support_agent.events import ACTIVATION_LIST_TITLE, avoid_repeat
 from support_agent.response_text import CARD_FOLLOWUPS, INTERNET, phrase_reply
 
 
@@ -44,7 +45,7 @@ class ResponseTextTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("где именно тариф не отображается", result["follow_up"])
 
     async def test_card_rejects_sensitive_question(self):
-        card = {"type": "card", "title": "Ваш счёт", "rows": [{"label": "Баланс", "value": "50,00 ₽"}]}
+        card = {"type": "card", "title": "Платежи", "rows": [{"label": "Пополнение", "value": "100 ₽"}]}
 
         def responder(request):
             return httpx.Response(200, json={"choices": [{
@@ -53,9 +54,30 @@ class ResponseTextTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.dict("os.environ", RESPONSE_LLM_BASE_URL="https://response.test/v1", RESPONSE_LLM_MODEL="writer"):
             async with httpx.AsyncClient(transport=httpx.MockTransport(responder)) as client:
-                result = await phrase_reply(client, card, 15, "Сколько денег на счёте?", deadline=monotonic() + 2)
+                result = await phrase_reply(client, card, 5, "Почему не пришёл платёж?", deadline=monotonic() + 2)
 
-        self.assertEqual(result, {**card, "follow_up": CARD_FOLLOWUPS[15]})
+        self.assertEqual(result, {**card, "follow_up": CARD_FOLLOWUPS[5]})
+
+    async def test_read_only_offers_are_stable_across_writers(self):
+        card = {"type": "card", "rows": [{"label": "Поле", "value": "Значение"}]}
+        with patch.dict("os.environ", RESPONSE_LLM_BASE_URL="https://response.test/v1", RESPONSE_LLM_MODEL="writer"):
+            for intent in (2, 15):
+                result = await phrase_reply(None, card, intent, "Подскажите, пожалуйста", deadline=monotonic() + 1)
+                self.assertEqual(result["follow_up"], CARD_FOLLOWUPS[intent])
+
+    def test_explicit_followup_preserves_identical_profile_fact(self):
+        card = {"type": "card", "title": "Остатки пакетов", "rows": [{"label": "Минуты", "value": "32"}]}
+        previous = "Остатки пакетов\nМинуты: 32\nРассказать подробнее?"
+        for act in (None, "followup", "new_request", "correction"):
+            result = avoid_repeat(card, previous, "Сколько минут у меня сейчас?", 13, dialogue_act=act)
+            self.assertEqual(result, card)
+
+    def test_unanswered_catalogue_choice_keeps_reference_to_shown_buttons(self):
+        card = {"type": "card", "title": ACTIVATION_LIST_TITLE, "rows": [{"label": "Кино", "value": "42 ₽"}]}
+        previous = f"{ACTIVATION_LIST_TITLE}\nКино: 42 ₽"
+        event = avoid_repeat(card, previous, "Пока затрудняюсь", 14, dialogue_act="unanswered")
+        self.assertEqual(event["type"], "message")
+        self.assertIn("списка выше", event["text"])
 
     async def test_falls_back_on_invalid_output_and_timeout(self):
         event = {"type": "message", "text": "Для номера не подключена услуга.", "buttons": []}

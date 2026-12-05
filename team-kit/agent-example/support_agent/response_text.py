@@ -10,7 +10,7 @@ from time import monotonic
 import httpx
 
 from .input_guard import has_control_text
-from .dialogue import CHARGE_TERMS_OFFER
+from .dialogue import BALANCE_OFFER, CHARGE_TERMS_OFFER, TARIFF_OFFER
 
 logger = logging.getLogger(__name__)
 MODEL_BUDGET = 1.2
@@ -30,15 +30,14 @@ KNOWLEDGE = (
 )
 INTROS = {1: INTERNET, 7: INTERNET, 4: BILLING, 5: BILLING, 8: KNOWLEDGE, 10: KNOWLEDGE, 11: KNOWLEDGE}
 CARD_FOLLOWUPS = {
-    2: "Хотите, помогу разобраться, что входит в ваш тариф?",
+    2: TARIFF_OFFER,
     4: "Какое из списаний вы хотите проверить подробнее?",
     5: "Подскажите, какого пополнения не хватает в списке?",
     8: "Что для вас важнее при выборе тарифа: больше интернета или меньшая абонплата?",
     10: "Подскажите, какой страной или условиями связи в поездке вы интересуетесь?",
     11: "Подскажите, на каком устройстве вы хотите настроить подключение?",
     12: CHARGE_TERMS_OFFER,
-    13: "Подскажите, какой остаток хотите проверить подробнее: интернет, минуты или сообщения?",
-    15: "Хотите, помогу проверить, почему баланс изменился?",
+    15: BALANCE_OFFER,
 }
 TARIFF_DISPLAY = re.compile(r"не\s+(?:отображ|показы|видн|виж|тот)|(?:друг|неверн)\w*\s+тариф", re.I)
 SAFE_QUESTION = re.compile(
@@ -76,6 +75,8 @@ async def phrase_reply(
         if intent == 2 and TARIFF_DISPLAY.search(question):
             note = "Здесь указан тариф из профиля. Понимаю, что другое название в приложении может сбивать с толку."
             wording = "Подскажите, где именно тариф не отображается: на главном экране или в разделе «Тариф»?"
+        if wording in {TARIFF_OFFER, BALANCE_OFFER}:
+            return {**event, "follow_up": wording}
         instructions = (
             "Напиши один короткий уточняющий вопрос для абонента МОТИВ после карточки с данными. "
             "Продолжи разговор по его ситуации. Возьми смысл из примера, но сформулируй вопрос естественно. "

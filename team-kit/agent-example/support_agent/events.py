@@ -40,31 +40,34 @@ _REPEAT_QUESTIONS = {
 }
 
 
-def avoid_repeat(event: dict, previous: str, request: str, intent: int) -> dict:
+def avoid_repeat(event: dict, previous: str, request: str, intent: int, *, dialogue_act: str | None = None) -> dict:
     """Сравниваем с последним показанным ответом, отделяя карточку от её вступления."""
-    if not previous or event["type"] not in {"card", "message"}:
+    if (not previous or event["type"] not in {"card", "message"}
+            or dialogue_act in {"new_request", "correction", "accept_offer"}
+            or event.get("dialogue_state", {}).get("pending_question")):
         return event
     text = " ".join(request.casefold().split())
     if any(phrase in text for phrase in ("ещё раз", "еще раз", "повтори", "снова", "покажи повторно")):
         return event
     if event["type"] == "card":
         body = "\n".join([event["title"], *(f"{row['label']}: {row['value']}" for row in event["rows"])])
-        # Flash может добавить перед заголовком карточки короткий ответ.
+        # История может содержать вступление, заголовок, строки карточки и следующий вопрос.
         duplicate = f"\n{body}\n" in f"\n{previous}\n"
     else:
         duplicate = " ".join(previous.split()) == " ".join(event["text"].split())
     if not duplicate:
         return event
+    if intent == 12 and event["type"] == "card" and text.strip(" .!?") == "по тарифу":
+        if any(row["label"] == "Последнее списание" for row in event["rows"]):
+            return {**event, "text": "Показанная дата относится к последнему списанию абонентской платы по вашему тарифу."}
+    # Совпадение актуальных данных с прошлым ответом само по себе не повод скрывать их.
+    if dialogue_act != "unanswered":
+        return event
     if event["type"] == "card" and event["title"] == ACTIVATION_LIST_TITLE:
         return message("Выберите услугу из списка выше. По кнопке откроются условия подключения.")
     if event["type"] == "card" and event["title"] == DEACTIVATION_LIST_TITLE:
         return message("Выберите кнопку «Отключить» для нужной услуги в списке выше. Затем можно указать причину и подтвердить отключение.")
-    if intent == 12 and event["type"] == "card" and text.strip(" .!?") == "по тарифу":
-        if any(row["label"] == "Последнее списание" for row in event["rows"]):
-            return message("Показанная дата относится к последнему списанию абонентской платы по вашему тарифу.")
     question = _REPEAT_QUESTIONS.get(intent, "Какую деталь нужно уточнить по этому вопросу?")
     if event["type"] == "message" and question == previous:
         question = "Подскажите, какого результата вы хотите, чтобы я мог проверить нужные данные."
-    if event.get("dialogue_state", {}).get("pending_question"):
-        return {**message(question, event.get("buttons", [])), "dialogue_state": event["dialogue_state"]}
     return message(question)

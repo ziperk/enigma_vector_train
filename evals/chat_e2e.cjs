@@ -36,44 +36,54 @@ async function measure(page, question, acceptOffer) {
       button.addEventListener('click', () => {
         const started = performance.now();
         const body = document.querySelector('.chat-body');
+        const previous = new Set(body.querySelectorAll('.msg.in, .diag-steps'));
         let offeredMessage;
         let confirmationMs = null;
+        let firstVisibleMs = null;
         const giveUp = setTimeout(() => {
           cancelAnimationFrame(frame);
-          resolve({ elapsedMs: null, confirmationMs, text: '', title: '', rows: [], operator: false, ticket: '' });
+          resolve({ elapsedMs: null, firstVisibleMs, confirmationMs, text: '', title: '', rows: [], operator: false, ticket: '' });
         }, acceptOffer ? 12000 : 8000);
         let frame;
         function inspect() {
+          const view = body.getBoundingClientRect();
+          function visible(element) {
+            if (!element || previous.has(element)) return false;
+            const rect = element.getBoundingClientRect();
+            return rect.height > 0 && rect.bottom > Math.max(0, view.top) && rect.top < Math.min(innerHeight, view.bottom);
+          }
+          if (firstVisibleMs === null && visible(Array.from(body.querySelectorAll('.diag-steps')).at(-1))) {
+            firstVisibleMs = performance.now() - started;
+          }
           const message = Array.from(body.querySelectorAll('.msg.in')).at(-1);
-          if (message && message !== offeredMessage) {
-            const rect = message.getBoundingClientRect();
-            const view = body.getBoundingClientRect();
-            if (rect.height && rect.bottom > Math.max(0, view.top) && rect.top < Math.min(innerHeight, view.bottom)) {
-              const offer = Array.from(message.querySelectorAll('button')).find((b) => b.innerText === 'Позвать оператора');
-              if (acceptOffer && offer && !offeredMessage) {
-                if (!offer.disabled) {
-                  offeredMessage = message;
-                  confirmationMs = performance.now() - started;
-                  offer.click();
-                }
-                frame = requestAnimationFrame(inspect);
-                return;
+          if (visible(message) && message !== offeredMessage) {
+            const elapsedMs = performance.now() - started;
+            firstVisibleMs ??= elapsedMs;
+            const offer = Array.from(message.querySelectorAll('button')).find((b) => b.innerText === 'Позвать оператора');
+            if (acceptOffer && offer && !offeredMessage) {
+              if (!offer.disabled) {
+                offeredMessage = message;
+                confirmationMs = performance.now() - started;
+                offer.click();
               }
-              clearTimeout(giveUp);
-              resolve({
-                elapsedMs: performance.now() - started,
-                confirmationMs,
-                offered: Boolean(offer),
-                text: Array.from(message.querySelectorAll('p'), (p) => p.innerText).join(' '),
-                title: message.querySelector('.kv-title')?.innerText || '',
-                rows: Array.from(message.querySelectorAll('.kv-row'), (row) => ({
-                  label: row.querySelector('span').innerText, value: row.querySelector('b').innerText,
-                })),
-                operator: document.querySelector('.conv-name')?.innerText === 'Оператор поддержки',
-                ticket: message.classList.contains('sys') ? message.querySelector('strong')?.innerText || '' : '',
-              });
+              frame = requestAnimationFrame(inspect);
               return;
             }
+            clearTimeout(giveUp);
+            resolve({
+              elapsedMs, firstVisibleMs,
+              confirmationMs,
+              offered: Boolean(offer),
+              text: Array.from(message.querySelectorAll('p'), (p) => p.innerText).join(' '),
+              title: message.querySelector('.kv-title')?.innerText || '',
+              hasSources: Boolean(message.querySelector('details')),
+              rows: Array.from(message.querySelectorAll('.kv-row'), (row) => ({
+                label: row.querySelector('span').textContent, value: row.querySelector('b').textContent,
+              })),
+              operator: document.querySelector('.conv-name')?.innerText === 'Оператор поддержки',
+              ticket: message.classList.contains('sys') ? message.querySelector('strong')?.innerText || '' : '',
+            });
+            return;
           }
           frame = requestAnimationFrame(inspect);
         }
@@ -124,9 +134,12 @@ async function startChat(page, url, subscriber) {
   if (!await page.locator('.bal-sum').isVisible()) throw new Error('Вход или загрузка профиля не удались.');
   const balance = kopecks(await page.locator('.bal-sum').innerText());
   if (balance === null) throw new Error('На главном экране нет числового баланса для сверки.');
+  const tariff = (await page.locator('.t-name').innerText()).match(/«(.+)»/)?.[1];
+  const minutes = await page.locator('.ring-val').filter({ hasText: 'Мин' }).locator('b').innerText();
+  const nextCharge = (await page.locator('.bal-sub').innerText()).replace(/^Списание по тарифу\s+/, '').split(' · ')[0];
   await page.getByRole('button', { name: 'Поддержка' }).click();
   await page.getByText('Чат с ассистентом', { exact: true }).click();
-  return balance;
+  return { balance, tariff, minutes, nextCharge };
 }
 
 async function run() {
@@ -155,7 +168,7 @@ async function run() {
     browser = await chromium.launch({ channel: 'chrome' });
     const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
     page.setDefaultTimeout(15000);
-    const balance = await startChat(page, url, process.env.TEST_SUBSCRIBER_NUMBER || '9000000008');
+    const { balance } = await startChat(page, url, process.env.TEST_SUBSCRIBER_NUMBER || '9000000008');
     let misses = 0;
     for (let round = 1; round <= repeats; round++) {
       for (const scenario of scenarios) {
@@ -210,4 +223,5 @@ async function run() {
   }
 }
 
-run().catch((err) => { console.error(err.message); process.exitCode = 2; });
+if (require.main === module) run().catch((err) => { console.error(err.message); process.exitCode = 2; });
+module.exports = { startChat, measure, kopecks, chinaEvidence };

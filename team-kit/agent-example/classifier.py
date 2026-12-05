@@ -10,7 +10,9 @@ from time import monotonic, time
 import httpx
 
 from support_agent.classification_prompt import Classification, model_context
-from support_agent.model_providers import LowConfidence, ModelProvider, fallback_provider, primary_provider
+from support_agent.model_providers import (
+    LowConfidence, ModelProvider, apply_focus, fallback_provider, focus_clarification, needs_focus_check, primary_provider,
+)
 
 
 logger = logging.getLogger("uvicorn.error")
@@ -76,7 +78,7 @@ def _retryable_status(status: int) -> bool:
 
 async def _predict_with_retries(client: httpx.AsyncClient, provider: ModelProvider, context: dict,
                                 deadline: float, min_confidence: float | None,
-                                attempts: list[dict] | None) -> tuple[Classification | None, str, dict | None]:
+                                attempts: list[dict] | None, interactive: bool) -> tuple[Classification | None, str, dict | None]:
     reason = "none"
     for attempt in range(1, PROVIDER_ATTEMPTS + 1):
         start = monotonic()
@@ -91,7 +93,8 @@ async def _predict_with_retries(client: httpx.AsyncClient, provider: ModelProvid
         started_at = time() if attempts is not None else None
         try:
             result = await asyncio.wait_for(
-                provider.predict(client, context, usage, min_confidence=min_confidence, retry_connect=False),
+                provider.predict(client, context, usage, min_confidence=min_confidence, retry_connect=False,
+                                 interactive=interactive),
                 deadline - start,
             )
             if monotonic() >= deadline:
@@ -154,11 +157,37 @@ class FlashBudget:
         return min(self.expires_at, chat_deadline)
 
 
+async def _check_current_focus(client, provider, context, cutoff, attempts):
+    start = monotonic()
+    started_at = time()
+    usage = {}
+    status = "cancelled"
+    try:
+        # Эта подсказка конкурирует со старой трактовкой, но не должна задерживать основной ответ.
+        async with asyncio.timeout(min(1.5, max(0, cutoff - start))):
+            focus = await provider.current_focus(client, context, usage)
+        status = "ok"
+        return focus
+    except (TimeoutError, httpx.TimeoutException):
+        status = "timeout"
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, RecursionError):
+        status = "provider_error"
+    finally:
+        elapsed = (monotonic() - start) * 1000
+        if attempts is not None:
+            attempts.append({"provider": provider.source, "model": provider.model, "purpose": "context_focus",
+                             "attempt": 1, "status": status, "winner": False, "elapsed_ms": elapsed,
+                             "usage": usage, "http_status": None, "started_at": started_at})
+        logger.info("classification focus=%s ms=%.1f prompt_tokens=%s completion_tokens=%s cost=%s",
+                    status, elapsed, usage.get("prompt_tokens"), usage.get("completion_tokens"), usage.get("cost"))
+    return None
+
+
 async def classify(client: httpx.AsyncClient, context: dict, *, deadline: float | None = None,
                    flash_budget: FlashBudget | None = None) -> Classification:
     primary = primary_provider()
     return await classify_with_providers(client, context, primary, fallback_provider(primary),
-                                         deadline=deadline, attempts=None, flash_budget=flash_budget)
+                                         deadline=deadline, attempts=None, flash_budget=flash_budget, interactive=True)
 
 
 def handler_reserve(primary: ModelProvider, fallback: ModelProvider | None = None) -> float:
@@ -172,14 +201,19 @@ def handler_reserve(primary: ModelProvider, fallback: ModelProvider | None = Non
 
 async def classify_with_providers(client: httpx.AsyncClient, context: dict, primary: ModelProvider,
                                   fallback: ModelProvider | None, *, deadline: float | None,
-                                  attempts: list[dict] | None, flash_budget: FlashBudget | None = None) -> Classification:
+                                  attempts: list[dict] | None, flash_budget: FlashBudget | None = None,
+                                  interactive: bool = False) -> Classification:
     """Общий маршрут чата и сравнительного прогона. Deadline включает резерв для обработчика."""
     cutoff = (deadline if deadline is not None else monotonic() + CHAT_TIMEOUT) - handler_reserve(primary, fallback)
     budget = flash_budget or FlashBudget()
     primary_cutoff = budget.deadline(cutoff) if primary.source == "deepseek" else cutoff
     threshold = _min_confidence() if fallback is not None else None
     async with asyncio.TaskGroup() as group:
-        first = group.create_task(_predict_with_retries(client, primary, context, primary_cutoff, threshold, attempts))
+        focus_check = None
+        if interactive and primary.source == "jev" and needs_focus_check(context):
+            focus_check = group.create_task(_check_current_focus(client, primary, context, cutoff, attempts))
+        first = group.create_task(_predict_with_retries(client, primary, context, primary_cutoff, threshold, attempts,
+                                                       interactive))
         pending = {first: primary}
         backup_reason = "none"
         if fallback is not None:
@@ -189,7 +223,8 @@ async def classify_with_providers(client: httpx.AsyncClient, context: dict, prim
                 backup_reason = first.result()[1] if first.done() else "slow_primary"
                 if monotonic() < cutoff:
                     backup_cutoff = budget.deadline(cutoff) if fallback.source == "deepseek" else cutoff
-                    backup = group.create_task(_predict_with_retries(client, fallback, context, backup_cutoff, None, attempts))
+                    backup = group.create_task(_predict_with_retries(client, fallback, context, backup_cutoff, None,
+                                                                    attempts, interactive))
                     pending[backup] = fallback
 
         while pending:
@@ -205,9 +240,20 @@ async def classify_with_providers(client: httpx.AsyncClient, context: dict, prim
                         record["winner"] = True
                     for other in pending:
                         other.cancel()
+                    if focus_check is not None:
+                        if not focus_check.done() and getattr(route, "dialogue_act", None) in ("new_request", "followup", "correction"):
+                            await asyncio.wait([focus_check], timeout=min(0.35, max(0, cutoff - monotonic())))
+                        if focus_check.done():
+                            route = apply_focus(route, focus_check.result(), context["dialogue_state"])
+                        else:
+                            focus_check.cancel()
                     logger.info("classification source=%s reason=%s", provider.source,
                                 backup_reason if provider is fallback else reason)
                     return route
+        if focus_check is not None:
+            if focus_check.done() and (clarification := focus_clarification(focus_check.result(), context["dialogue_state"])):
+                return clarification
+            focus_check.cancel()
     logger.info("classification source=none reason=%s", reason)
     raise ClassificationUnavailable("Нет валидной классификации")
 

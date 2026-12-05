@@ -26,6 +26,104 @@ def completion(usage):
 
 
 class ProviderMeasurementTests(unittest.IsolatedAsyncioTestCase):
+    async def test_focus_check_can_clarify_a_profile_response_and_records_its_own_usage(self):
+        context = {"message": "А для другого устройства?", "history": [{"role": "user", "content": "Мой тариф?"}],
+                   "dialogue_state": {"active_intent": 2}}
+        attempts = []
+
+        def respond(request):
+            payload = json.loads(request.content)
+            questions = payload["questions"]
+            if "focus" in questions:
+                self.assertEqual(payload["state"], {"message": context["message"]})
+                self.assertEqual(set(questions["focus"]["criteria"]), {"8", "10", "11", "none"})
+                choices = {"focus": "11", "discarded": "no"}
+            else:
+                choices = jev_choices("motif", 2, "self", questions=questions, dialogue_act="followup")
+            return httpx.Response(200, json={
+                "answers": {key: {"type": "choice", "choice": value, "confidence": 1.0} for key, value in choices.items()},
+                "usage": {"input_tokens": 23, "output_tokens": 1},
+            })
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            route = await classify_with_providers(client, context, JEV, None, attempts=attempts, interactive=True,
+                                                 deadline=monotonic() + 4)
+        self.assertEqual((route.dialogue_act, route.intent_id, route.alternative_intent), ("ambiguous", 2, 11))
+        self.assertEqual(sum(a["usage"]["prompt_tokens"] for a in attempts), 46)
+        self.assertEqual(sum(a.get("purpose") == "context_focus" for a in attempts), 1)
+
+    async def test_unavailable_focus_does_not_hold_a_completed_classification(self):
+        context = {"message": "Повторите информацию о тарифе.", "history": [{"role": "user", "content": "Мой тариф?"}],
+                   "dialogue_state": {"active_intent": 2}}
+        cancelled = asyncio.Event()
+        attempts = []
+
+        async def respond(request):
+            questions = json.loads(request.content)["questions"]
+            if "focus" in questions:
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
+            choices = jev_choices("motif", 2, "self", questions=questions, dialogue_act="followup")
+            return httpx.Response(200, json={"answers": {
+                key: {"type": "choice", "choice": value, "confidence": 1.0} for key, value in choices.items()
+            }})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            async with asyncio.timeout(1):
+                route = await classify_with_providers(client, context, JEV, None, attempts=attempts, interactive=True,
+                                                     deadline=monotonic() + 6)
+        self.assertEqual((route.dialogue_act, route.intent_id), ("followup", 2))
+        self.assertTrue(cancelled.is_set())
+        focus = next(a for a in attempts if a.get("purpose") == "context_focus")
+        self.assertEqual((focus["status"], focus["usage"]), ("cancelled", {}))
+
+    async def test_explicit_choice_of_profile_goal_overrides_a_conflicting_old_interpretation(self):
+        context = {"message": "Нужна только сумма на моём счёте, тип устройства мне безразличен.",
+                   "history": [{"role": "user", "content": "Есть ли деньги для связи с планшета?"}],
+                   "dialogue_state": {"active_intent": 15, "alternative_intent": 11}}
+
+        def respond(request):
+            questions = json.loads(request.content)["questions"]
+            if set(questions) == {"focus"}:
+                self.assertEqual(set(questions["focus"]["criteria"]), {"none", "15", "11"})
+                choices = {"focus": "15"}
+            else:
+                choices = jev_choices("motif", 11, "self", questions=questions, dialogue_act="correction")
+            return httpx.Response(200, json={"answers": {
+                key: {"type": "choice", "choice": value, "confidence": 1.0} for key, value in choices.items()
+            }})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            route = await classify_with_providers(client, context, JEV, None, attempts=[], interactive=True,
+                                                 deadline=monotonic() + 6)
+        self.assertEqual((route.intent_id, route.decision, route.alternative_intent), (15, "self", None))
+
+    async def test_declined_scope_resolves_a_pair_only_with_a_confident_exclusion(self):
+        context = {"message": "Важно только сколько денег на моём счёте, тип устройства значения не имеет.",
+                   "history": [{"role": "user", "content": "Какие у меня остатки пакетов?"}],
+                   "dialogue_state": {"active_intent": 13}}
+        for exclusion_confidence in (0.9, 0.1, None):
+            def respond(request):
+                questions = json.loads(request.content)["questions"]
+                if "focus" in questions:
+                    choices = {"focus": "11", "discarded": "yes"}
+                else:
+                    choices = jev_choices("motif", 15, "clarify", questions=questions,
+                                          dialogue_act="ambiguous", alternative_intent=11)
+                return httpx.Response(200, json={"answers": {
+                    key: {"type": "choice", "choice": value,
+                          "confidence": exclusion_confidence if key == "discarded" else 1}
+                    for key, value in choices.items()
+                }})
+
+            async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+                route = await classify_with_providers(client, context, JEV, None, attempts=[], interactive=True,
+                                                     deadline=monotonic() + 6)
+            self.assertEqual(route.intent_id, 15)
+            self.assertEqual(route.decision, "self" if exclusion_confidence == 0.9 else "clarify")
+
     async def classify(self, respond, primary, fallback=None, *, budget=1):
         self.attempts = []
         transport = httpx.MockTransport(respond)

@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import httpx
 
 from support_agent.knowledge import kb_card, validated_articles
+from support_agent.dialogue import OPERATOR_OFFER, TOPIC_QUESTIONS, turn_state
 from support_agent.events import KB_ERROR, LOGIN
 from support_agent.stand import lookup
 
@@ -28,6 +29,25 @@ class KnowledgeCardGuardTests(unittest.TestCase):
         self.assertEqual(event["type"], "message")
         self.assertEqual(event["dialogue_state"]["active_intent"], 10)
         self.assertTrue(event["dialogue_state"]["pending_question"])
+
+    def test_missing_or_conflicting_conditions_offer_help_once_the_place_is_known(self):
+        country = "Какие условия в Латвии?"
+        followup = "А там доступен роуминг?"
+        sources = [{"title": "Справка", "text": text} for text in
+                   ("В Латвии роуминг доступен.", "В Латвии роуминг недоступен.")]
+        for articles in ([], sources):
+            for turns in (((0, country),), ((0, followup), (1, country))):
+                with self.subTest(articles=articles, turns=turns):
+                    event = kb_card(articles, turns[0][1], 10, turns=turns)
+                    self.assertIn("разные условия" if articles else "нет подтверждённых условий", event["text"])
+                    self.assertTrue(event["text"].endswith(OPERATOR_OFFER))
+                    self.assertEqual(event["dialogue_state"]["pending_question"], OPERATOR_OFFER)
+                    self.assertEqual([button["kind"] for button in event["buttons"]], ["handoff"])
+                    parsed = turn_state({"role": "assistant", "content": event["text"],
+                                         "dialogue_state": event["dialogue_state"]})
+                    self.assertEqual(parsed.get("knowledge_turn"), 2 if len(turns) > 1 else None)
+        unknown = kb_card([], followup, 10)
+        self.assertEqual(unknown["dialogue_state"]["pending_question"], TOPIC_QUESTIONS[10])
 
     def test_apn_settings_outrank_an_app_that_mentions_android_and_settings(self):
         articles = [
@@ -62,6 +82,33 @@ class KnowledgeCardGuardTests(unittest.TestCase):
         self.assertTrue(event["dialogue_state"]["pending_question"])
         sources[1]["text"] = "В Финляндии мобильный интернет не работает."
         self.assertEqual(kb_card(sources, "Как работает интернет в Исландии?", 10)["type"], "card")
+
+    def test_current_destination_overrides_the_country_in_a_referenced_turn(self):
+        norway = {"title": "Роуминг", "text": "В Норвегии доступен интернет."}
+        peru = {"title": "Условия поездки", "text": "В Перу предоставляется роуминг."}
+        for current in ("Я про перу", "Насчёт Перу", "А Перу?", "связь перу"):
+            query = f"{current} Я собираюсь в Норвегию, что с роумингом?"
+            with self.subTest(current=current):
+                reply = kb_card([norway, peru], current, 10, query=query)
+                self.assertIn("В Перу", reply["text"])
+                missing = kb_card([norway], current, 10, query=query)
+                self.assertTrue(missing["dialogue_state"]["pending_question"])
+
+    def test_demonstrative_uses_only_the_referenced_place_and_its_inflected_forms(self):
+        source = {"title": "Условия за границей", "text": "В Египте интернет стоит 4 рубля за МБ."}
+        other = {"title": "Роуминг в Литве", "text": "Интернет стоит 8 рублей за МБ."}
+        for current in ("Сколько стоит интернет в этой стране?", "Сколько стоит мегабайт там?",
+                        "А там?", "А здесь?", "Интересует именно мобильный интернет."):
+            with self.subTest(current=current):
+                query = f"{current} Лечу в Египет."
+                self.assertIn("4 рубля за МБ", kb_card([other, source], current, 10, query=query)["text"])
+                self.assertEqual(kb_card([other], current, 10, query=query)["type"], "message")
+                self.assertEqual(kb_card([other, source], current, 10)["type"], "message")
+
+    def test_destination_names_with_shared_adjective_are_not_interchangeable(self):
+        source = {"title": "Роуминг", "text": "В Южной Корее роуминг не работает."}
+        self.assertIn("Корее", kb_card([source], "Есть ли роуминг в Южной Корее?", 10)["text"])
+        self.assertEqual(kb_card([source], "А в Южной Африке?", 10)["type"], "message")
 
     def test_price_can_be_answered_by_explicit_roaming_unavailability(self):
         source = {"title": "Памятка", "text": "В Армении роуминг недоступен."}

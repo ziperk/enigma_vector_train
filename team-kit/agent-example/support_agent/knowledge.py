@@ -3,7 +3,7 @@ import re
 from html import unescape
 from math import log
 
-from .dialogue import KB_DETAILS
+from .dialogue import KB_DETAILS, OPERATOR_OFFER, TOPIC_QUESTIONS
 from .events import clarification, operator
 from .input_guard import has_control_text
 from .kb_index import search_terms
@@ -53,12 +53,18 @@ _PRICE_UNITS = {
     "voice": re.compile(r"\b(?:звон\w*|позвон\w*|вызов\w*|разговор\w*|минут\w*|мин)\b", re.I),
     "sms": re.compile(r"\b(?:смс|sms|сообщени\w*)\b", re.I),
 }
-_DESTINATION = re.compile(r"\b(?:в|во|по|из|на)\s+([а-яёa-z][а-яёa-z-]+)", re.I)
-_ROAMING_CONTEXT = frozenset(
+_PLACE_WORD = r"[а-яёa-z][а-яёa-z-]+"
+_DESTINATION = re.compile(rf"\b(?:в|во|по|из|на|про|насч[её]т|о|об)\s+({_PLACE_WORD})", re.I)
+_BARE_DESTINATION = re.compile(rf"(?:а\s+)?({_PLACE_WORD}(?:\s+{_PLACE_WORD}){{0,2}})\s*[?!.]*", re.I)
+_PLACE_REFERENCE = re.compile(r"\b(?:там|здесь|туда|оттуда|(?:этой|той)\s+стране)\b", re.I)
+_ADJECTIVE_END = re.compile(r"(?:ая|яя|ою|ую|ой|ом|ого|ых|ые|ый|ий)$", re.I)
+_ROAMING_CONTEXT = tuple(
     "национальн международн роуминг поездк путешестви отпуск командировк настройк приложен "
     "стран регион сет телефон интернет личн моем своей друг любой как общ пути абонент кабинет "
     "мотив смартфон руб мегабайт минут день месяц сайт карт передач сим андроид айфон связ счет тариф номер "
-    "отличи мобильн устройств пакет офис случа поддержк операто почт стоим цен сумм мор скольк".split()
+    "отличи мобильн устройств пакет офис случа поддержк операто почт стоим цен сумм мор скольк "
+    "этой этом эту это той том туда оттуда голос звон sms смс сообщен входящ исходящ покрыти "
+    "баланс деньг мегабайт минут руб расценк остаток доступ работа почем".split()
 )
 _GENERIC_TERMS = _LOW_SIGNAL | frozenset(
     {"мотив", "мобильн", "проверить", "подключить", "поездк", "узнать", "стоимость", "стоит", "сколько", "цен"}
@@ -248,30 +254,61 @@ def _passages(text: str) -> list[tuple[str, tuple[str, ...]]]:
     return passages
 
 
-def _destinations(question: str) -> set[str]:
-    return {
-        term for match in _DESTINATION.finditer(question)
-        for term in _ranking_terms(match[1])
-        if len(term) >= 3 and not any(term.startswith(prefix) for prefix in _ROAMING_CONTEXT)
-    }
+def _place_terms(text: str) -> set[str]:
+    # У названий с беглой гласной основа в косвенном падеже короче именительной.
+    return {re.sub(r"(?<=[бвгджзклмнпрстфхцчшщ])[ео](?=[бвгджзклмнпрстфхцчшщ]$)", "", term)
+            for term in _ranking_terms(text)}
 
 
-def _passage_locations(passages, label_terms):
+def _destinations(text: str) -> set[str]:
+    places = set()
+    for match in _DESTINATION.finditer(text):
+        first = match[1]
+        stems = _ranking_terms(first)
+        if not stems or any(len(term) < 3 or term.startswith(_ROAMING_CONTEXT) for term in stems):
+            continue
+        terms = _place_terms(first)
+        if _ADJECTIVE_END.search(first) and (tail := re.match(rf"\s+({_PLACE_WORD})", text[match.end():], re.I)):
+            terms.update(_place_terms(tail[1]))
+        places.update(terms)
+    return places
+
+
+def requested_places(articles: list[dict], question: str, query: str = "") -> set[str]:
+    if places := _destinations(question):
+        return places
+    # Название может стоять без предлога и со строчной буквы. Сопоставляем его с географией выдачи.
+    in_sources = set()
+    for article in articles:
+        for field in ("title", "section", "text"):
+            in_sources.update(_destinations(article.get(field, "")))
+    if places := _place_terms(question) & in_sources:
+        return places
+    bare = _BARE_DESTINATION.fullmatch(question.strip())
+    if bare and not _PLACE_REFERENCE.search(question):
+        words = bare[1].split()
+        names = [word for word in words if (stems := _ranking_terms(word))
+                 and not any(term.startswith(_ROAMING_CONTEXT) for term in stems)]
+        if len(names) == 1 or (len(names) == 2 and _ADJECTIVE_END.search(names[0])):
+            return _place_terms(" ".join(names))
+    return _destinations(query) or (_place_terms(query) & in_sources)
+
+
+def _passage_locations(passages, label_terms, requested):
     scopes = []
     last_heading = None
     locations = label_terms
     for heading, passage in passages:
         if heading != last_heading:
-            locations = _destinations(heading) or (label_terms | _ranking_terms(heading))
+            locations = _destinations(heading) or (label_terms | (requested & _place_terms(heading)))
             last_heading = heading
         locations = _destinations(" ".join(passage)) or locations
         scopes.append(locations)
     return scopes
 
 
-def _answer_parts(article: dict, question: str, query: str, intent: int) -> list[str]:
+def _answer_parts(article: dict, question: str, query: str, intent: int, places: set[str]) -> list[str]:
     terms = _ranking_terms(query) - _GENERIC_TERMS
-    places = (_destinations(question) or _destinations(query)) if intent == 10 else set()
     needs_price = bool(_PRICE_QUESTION.search(question))
     price_units = {unit for unit, regex in _PRICE_UNITS.items() if regex.search(question)} if needs_price else set()
     settings = terms & _EXPLICIT_SETTINGS if intent == 11 else set()
@@ -286,15 +323,21 @@ def _answer_parts(article: dict, question: str, query: str, intent: int) -> list
                                      r"могу ли|получится ли|доступ\w* ли)\b", question, re.I))
     passages = _passages(article["text"])
     candidates = []
-    scopes = _passage_locations(passages, label_terms) if places else [set()] * len(passages)
+    if intent == 10:
+        # Заголовок без предлога также может называть запрошенную страну.
+        scopes = _passage_locations(passages, _destinations(label) or (places & _place_terms(label)), places)
+    else:
+        scopes = [set()] * len(passages)
     for pos, (heading, passage) in enumerate(passages):
         text = " ".join(passage)
         if has_control_text(text):
             continue
         found = _ranking_terms(text)
         heading_terms = _ranking_terms(heading)
-        if not places <= scopes[pos] | found:
+        if places and not places <= scopes[pos] | _place_terms(text):
             continue
+        if not places and scopes[pos]:
+            continue  # Условия конкретной территории требуют подтверждения этой территории в диалоге.
         if asks_cause and not _CAUSE.search(text):
             continue
         if asks_channel:
@@ -318,7 +361,7 @@ def _answer_parts(article: dict, question: str, query: str, intent: int) -> list
         overlap = terms & found
         topic = terms & (heading_terms | label_terms)
         facets = terms & {"безлимит", "покрытие", "автоматически", "отключение", "включение"}
-        if facets <= found | heading_terms | label_terms and (overlap or topic):
+        if facets <= found | heading_terms | label_terms and (overlap or topic or places):
             candidates.append((2 * len(overlap) + len(topic) + 3 * len(places & found), len(passage), pos))
     if not candidates:
         return []
@@ -385,11 +428,11 @@ def _conflicting_availability(articles: list[dict], destinations: set[str]) -> b
     for destination in destinations:
         by_service = {}
         for article in articles:
-            label = _ranking_terms(f"{article['title']} {article.get('section', '')}")
+            label = _place_terms(f"{article['title']} {article.get('section', '')}")
             passages = _passages(article["text"])
-            for (_, passage), locations in zip(passages, _passage_locations(passages, label)):
+            for (_, passage), locations in zip(passages, _passage_locations(passages, label, destinations)):
                 for fact in passage:
-                    if (destination not in locations | _ranking_terms(fact)
+                    if (destination not in locations | _place_terms(fact)
                             or re.search(r"\b(?:если|при|кроме|только)\b", fact, re.I)):
                         continue
                     for service, negative in _availability(fact):
@@ -399,17 +442,27 @@ def _conflicting_availability(articles: list[dict], destinations: set[str]) -> b
     return False
 
 
-def kb_card(articles: list[dict], question: str, intent: int, *, query: str | None = None) -> dict:
+def kb_card(articles: list[dict], question: str, intent: int, *, query: str | None = None,
+            turns: tuple[tuple[int, str], ...] = ()) -> dict:
     """Собрать одно сообщение из подтверждённых действий и условий."""
     offer = operator(question, intent, "Нужно уточнить условия для абонента.", ["База знаний"], offer=True)
     query = query or question
-    if intent == 10 and _conflicting_availability(articles, _destinations(question) or _destinations(query)):
-        return clarification(f"В базе знаний указаны разные условия. {KB_DETAILS}", intent, [offer],
-                             pending_question=KB_DETAILS)
-    remaining = list(articles)
+    places = set()
+    anchor = turns[-1][0] if turns else 0
+    if intent == 10:
+        if turns:
+            for position, text in turns:
+                if places := requested_places(articles, text):
+                    anchor = position
+                    break
+        else:
+            places = requested_places(articles, question, query)
+    conflict = bool(places and _conflicting_availability(articles, places))
+    remaining = [] if conflict else list(articles)
+    state = {"active_intent": intent, "knowledge_turn": anchor + 1} if 0 < anchor < 20 else {}
     while remaining:
         article = most_relevant_article(remaining, query)
-        parts = _answer_parts(article, question, query, intent)
+        parts = _answer_parts(article, question, query, intent, places)
         if parts:
             source = " · ".join(_plain(value) for value in (article["title"], article.get("section", "")) if value)
             summary = "\n".join(parts)
@@ -417,7 +470,14 @@ def kb_card(articles: list[dict], question: str, intent: int, *, query: str | No
                 summary = pattern.sub(replacement, summary)
             return {"type": "card", "title": "Из базы знаний МОТИВ", "text": summary,
                     "collapsible_sources": True, "rows": [{"label": source, "value": article["text"]}],
-                    "buttons": [offer]}
+                    "buttons": [offer], **({"dialogue_state": state} if state else {})}
         remaining.remove(article)
-    return clarification(f"В базе знаний нет подтверждённого ответа на этот вопрос. {KB_DETAILS}",
-                         intent, [offer], pending_question=KB_DETAILS)
+    if places:
+        detail = ("В справке для этой страны указаны разные условия роуминга." if conflict else
+                  "В справке нет подтверждённых условий роуминга для этой страны по вашему вопросу.")
+        event = clarification(f"{detail} {OPERATOR_OFFER}", intent, [offer], pending_question=OPERATOR_OFFER)
+        event["dialogue_state"].update(state)
+        return event
+    prompt = TOPIC_QUESTIONS[10] if intent == 10 else KB_DETAILS
+    return clarification(f"В базе знаний нет подтверждённого ответа на этот вопрос. {prompt}",
+                         intent, [offer], pending_question=prompt)

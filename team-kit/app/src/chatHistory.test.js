@@ -214,8 +214,8 @@ test('private text is removed before sending and from saved chat history', async
 });
 
 test('a clarification survives reload and each subsequent assistant turn carries its own topic', async () => {
-  const pending = { active_intent: 3, pending_question: 'Интернет не работает везде или в одном месте?' };
-  const balance = { active_intent: 15 };
+  const pending = { active_intent: 3, alternative_intent: 1, pending_question: 'Проверить звонки или интернет?' };
+  const balance = { active_intent: 15, offered_step: 'review_charges' };
   const switchTopic = 'Сколько денег на счёте?';
   runAgent.mockReturnValueOnce([{
     type: 'message', text: pending.pending_question, dialogue_state: pending,

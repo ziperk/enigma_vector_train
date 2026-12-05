@@ -13,7 +13,7 @@ import main
 from classifier import classify_messages
 from support_agent.dialogue import BLOCK_REASON
 
-from test_jev_fixtures import jev_choices
+from test_jev_fixtures import focus_response, jev_choices
 
 
 class InputGuardTests(unittest.TestCase):
@@ -31,6 +31,11 @@ class InputGuardTests(unittest.TestCase):
 
     def respond(self, request):
         path = request.url.path
+        if path == "/v1/systemone":
+            focus = focus_response(json.loads(request.content))
+            if focus is not None:
+                self.assertNotIn("test-token", request.content.decode())
+                return focus
         self.calls.append(path)
         if path == "/profile":
             self.assertEqual(request.method, "GET")
@@ -43,14 +48,15 @@ class InputGuardTests(unittest.TestCase):
             self.contexts.append(body["state"])
             if self.use_backup:
                 return httpx.Response(503)
-            choices = jev_choices(**self.labels)
+            choices = jev_choices(**self.labels, questions=body["questions"])
             return httpx.Response(200, json={"answers": {
                 name: {"type": "choice", "choice": value, "confidence": 1.0} for name, value in choices.items()
             }})
         self.assertEqual(path, "/v1/chat/completions")
         self.assertEqual(body["model"], "gpt-5.4-mini")
         self.contexts.append(json.loads(body["messages"][-1]["content"]))
-        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": json.dumps(self.labels)}}]})
+        labels = {"dialogue_act": "new_request", **self.labels}
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": json.dumps(labels)}}]})
 
     def ask(self, message, history=()):
         reply = self.client.post("/chat", headers={"Authorization": "Bearer test"}, json={

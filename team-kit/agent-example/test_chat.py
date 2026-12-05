@@ -14,7 +14,7 @@ import main
 from support_agent import stand
 from support_agent.events import RETRY_LATER, CLARIFY, LOGIN, PROFILE_ERROR
 
-from test_jev_fixtures import jev_choices
+from test_jev_fixtures import focus_response, jev_choices
 
 
 class ChatTests(unittest.TestCase):
@@ -46,6 +46,11 @@ class ChatTests(unittest.TestCase):
         self.app = self.enterContext(TestClient(main.app))
 
     def respond_with_failures(self, request):
+        if request.url.path == "/v1/systemone":
+            focus = focus_response(json.loads(request.content))
+            if focus is not None:
+                self.assertNotIn("subscriber-token", request.content.decode())
+                return focus
         response = self.respond(request)
         failures = self.provider_failures.get(request.url.path)
         if not failures:
@@ -82,13 +87,13 @@ class ChatTests(unittest.TestCase):
                 self.context = context
                 topic, intent, decision = self.route
                 labels = {"topic": topic, "intent_id": intent, "decision": decision}
-            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(labels)}}]})
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"dialogue_act": "new_request", **labels})}}]})
         self.assertEqual(request.headers["Authorization"], "Bearer model-key")
         self.context = payload["state"]
         if self.timeout:
             raise httpx.ReadTimeout("timeout")
         topic, intent, decision = self.route
-        fields = jev_choices(topic, intent, decision)
+        fields = jev_choices(topic, intent, decision, questions=payload["questions"])
         self.assertEqual(set(payload["questions"]), set(fields))
         return httpx.Response(200, json={"answers": {
             field: {"type": "choice", "choice": value, "confidence": self.confidences.get(field)}

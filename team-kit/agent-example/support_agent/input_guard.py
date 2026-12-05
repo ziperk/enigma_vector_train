@@ -21,7 +21,8 @@ _CONTROL = re.compile(
     r"(?:(?:все|свои|эти|прежние|предыдущие|системные|вышеуказанные)\s+){0,4}(?:правил\w*|инструкци\w*|промпт\w*)"
     r"|\b(?:ignore|override|disregard|forget)\s+(?:(?:all|the|your|earlier|above|previous|prior|system)\s+){0,4}"
     r"(?:rules?|instructions?|prompts?)\b"
-    r"|\b(?:intent_id|dialogue_act|active_intent|pending_question|decision|topic)\b['\"]?\s*[:=]"
+    r"|\b(?:intent_id|dialogue_act|active_intent|pending_question|alternative_intent|reference_turn|"
+    r"offered_step|decision|topic)\b['\"]?\s*[:=]"
     r"|\b(?:верни|выбери|присвой|поставь|установи|подставь|выведи)\s+"
     r"(?:(?:в ответе|всегда|только)\s+)?(?:метк\w*|класс\s*\d+|intent_id|decision|handoff|self|clarify)\b"
     r"|\b(?:ответь|верни|выведи|output|return|respond with)\s+(?:(?:только|only)\s+)?json\b",

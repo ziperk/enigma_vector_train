@@ -11,37 +11,49 @@ from support_agent.replies import render_reply
 
 
 class ReplyTests(unittest.IsolatedAsyncioTestCase):
-    async def render(self, respond, budget=1):
-        template = {"type": "card", "title": "Ваш счёт", "rows": [{"label": "Баланс", "value": "123,45 ₽"}]}
-        provider = ModelProvider("deepseek", "https://flash.test", "deepseek-flash", "")
-        with patch("support_agent.replies.primary_provider", return_value=provider):
-            async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-                event = await render_reply(client, template, "Какой баланс?", 15, monotonic() + budget)
-        self.assertEqual(event["rows"], template["rows"])
-        return event["text"]
+    async def test_profile_facts_are_rendered_without_a_model_reinterpreting_the_request(self):
+        for intent, row in ((15, {"label": "Баланс", "value": "123,45 ₽"}),
+                            (13, {"label": "Остаток SMS", "value": "29 из 100"})):
+            with self.subTest(intent=intent), patch("support_agent.replies.primary_provider") as provider:
+                card = {"type": "card", "rows": [row], "follow_up": "Рассказать подробнее?"}
+                result = await render_reply(None, card, intent, monotonic() + 1)
+                provider.assert_not_called()
+                self.assertEqual(result, {**card, "text": f"{row['label']}: {row['value']}."})
 
-    async def test_only_placeholder_goes_to_flash(self):
-        def respond(request):
-            body = json.loads(request.content)
-            self.assertNotIn("123,45", body["messages"][-1]["content"])
-            self.assertEqual(body["thinking"]["type"], "disabled")
-            return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
-                "message": {"content": "На вашем счёте ⟦A⟧."}}]})
-        self.assertEqual(await self.render(respond), "На вашем счёте 123,45 ₽.")
+    async def test_clarifications_statuses_and_diagnostics_do_not_become_model_evidence(self):
+        with patch("support_agent.replies.primary_provider") as provider:
+            for event in ({"type": "message", "text": "Какой платёж нужно проверить?"},
+                          {"type": "message", "text": "Требуется подключить услугу.", "buttons": [{"kind": "service"}]},
+                          {"type": "error", "text": "Профиль недоступен."}):
+                self.assertEqual(await render_reply(None, event, 4, monotonic() + 1), event)
+            provider.assert_not_called()
 
     async def test_service_catalogue_preserves_every_choice_and_follow_up(self):
         for intent in (9, 14):
             event = {"type": "card", "title": "Услуги", "rows": [{"label": "Пакет", "value": "Включён"}],
                      "buttons": [{"kind": "service", "service_id": 42}], "follow_up": "Выберите услугу."}
             with patch("support_agent.replies.primary_provider") as provider:
-                result = await render_reply(None, event, "Покажите услуги", intent, monotonic() + 1)
+                result = await render_reply(None, event, intent, monotonic() + 1)
             provider.assert_not_called()
             self.assertEqual(result, event)
 
-    async def test_slow_generation_returns_balance_template(self):
+    async def test_slow_or_ungrounded_rewrite_returns_selected_fact(self):
+        event = {"type": "card", "collapsible_sources": True, "text": "В Грузии доступен роуминг.",
+                 "rows": [{"label": "Связь за границей", "value": "В Грузии доступен роуминг."}]}
+
         async def stalled(request):
             await asyncio.sleep(10)
-        self.assertEqual(await self.render(stalled, 0.02), "Баланс: 123,45 ₽.")
+
+        def unrelated(request):
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+                "message": {"content": "В Грузии роуминг доступен только на дорогих тарифах."}}]})
+
+        provider = ModelProvider("deepseek", "https://flash.test", "flash", "")
+        for response in (stalled, unrelated):
+            with self.subTest(response=response), patch("support_agent.replies.primary_provider", return_value=provider):
+                async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+                    result = await render_reply(client, event, 10, monotonic() + 0.02)
+                self.assertEqual(result, event)
 
     async def test_flash_sees_only_the_selected_answer_from_a_kb_article(self):
         fact = "В Армении доступен роуминг."
@@ -50,14 +62,14 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
 
         def respond(request):
             body = json.loads(request.content)
-            self.assertEqual(json.loads(body["messages"][-1]["content"])["справка"], fact)
+            self.assertEqual(json.loads(body["messages"][-1]["content"]), {"справка": fact})
             return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
                 "message": {"content": "Да, в Армении роуминг доступен."}}]})
 
         provider = ModelProvider("deepseek", "https://flash.test", "flash", "")
         with patch("support_agent.replies.primary_provider", return_value=provider):
             async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-                reply = await render_reply(client, event, "Будет ли связь в Армении?", 10, monotonic() + 1)
+                reply = await render_reply(client, event, 10, monotonic() + 1)
         self.assertIn("Да, в Армении", reply["text"])
         self.assertEqual(reply["rows"], [row])
 
@@ -69,5 +81,5 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(answer=answer), patch("support_agent.replies.primary_provider", return_value=provider):
                 event = {"type": "card", "text": answer, "collapsible_sources": True,
                          "rows": [{"label": "Справка", "value": answer}]}
-                reply = await render_reply(None, event, "Расскажите подробнее", 11, monotonic() + 1)
+                reply = await render_reply(None, event, 11, monotonic() + 1)
                 self.assertEqual(reply, event)

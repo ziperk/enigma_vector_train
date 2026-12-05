@@ -1,5 +1,7 @@
 """Тема и открытый вопрос последней реплики ассистента."""
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -13,6 +15,25 @@ KB_DETAILS = "Уточните тариф, страну или устройст�
 ONE_SERVICE = "Уточните, какую одну услугу нужно изменить."
 SERVICE_NAME = "Уточните точное название услуги или размер пакета."
 CHARGE_TERMS_OFFER = "Хотите, помогу разобраться с условиями следующего списания?"
+BALANCE_OFFER = "Хотите, помогу проверить, почему баланс изменился?"
+TARIFF_OFFER = "Хотите, помогу разобраться, что входит в ваш тариф?"
+Offer = Literal["review_charges", "charge_terms", "tariff_allowances"]
+# Только информационные продолжения, которые интерфейс действительно показал.
+READ_OFFERS = {
+    2: (TARIFF_OFFER, "tariff_allowances", 13),
+    12: (CHARGE_TERMS_OFFER, "charge_terms", 12),
+    15: (BALANCE_OFFER, "review_charges", 4),
+}
+TOPIC_NAMES = (
+    "", "работа мобильного интернета", "условия вашего тарифа", "сеть и звонки",
+    "списания со счёта", "зачисление платежа", "блокировка номера", "скорость интернета",
+    "смена тарифа", "отключение услуги", "условия связи в поездке", "настройки устройства",
+    "дата абонплаты", "остатки пакетов", "подключение услуги", "баланс счёта",
+)
+
+
+def choice_question(first: int, second: int) -> str:
+    return f"Что проверить в первую очередь — {TOPIC_NAMES[first]} или {TOPIC_NAMES[second]}?"
 
 TOPIC_QUESTIONS = {
     1: "Интернет не работает совсем или открываются отдельные сайты?",
@@ -43,6 +64,9 @@ class DialogueState(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     active_intent: int = Field(ge=1, le=15)
     pending_question: str | None = Field(default=None, min_length=1, max_length=500)
+    alternative_intent: int | None = Field(default=None, ge=1, le=15)
+    offered_step: Offer | None = None
+    knowledge_turn: int | None = Field(default=None, ge=1, le=20)
 
 
 def turn_state(turn: dict) -> dict:
@@ -51,8 +75,19 @@ def turn_state(turn: dict) -> dict:
     if state := turn.get("dialogue_state"):
         intent = state["active_intent"]
         question = state.get("pending_question")
+        alternative = state.get("alternative_intent")
+        if alternative and alternative != intent and question == choice_question(intent, alternative):
+            return {"active_intent": intent, "alternative_intent": alternative, "pending_question": question}
         if question in (TOPIC_QUESTIONS[intent], NO_NUMBER, OPERATOR_OFFER) or question in _OTHER_QUESTIONS.get(intent, ()):
-            return {"active_intent": intent, "pending_question": question}
+            result = {"active_intent": intent, "pending_question": question}
+            if intent == 10 and question == OPERATOR_OFFER and (anchor := state.get("knowledge_turn")):
+                result["knowledge_turn"] = anchor
+            return result
+        offer = READ_OFFERS.get(intent)
+        if offer and turn["content"].rstrip().endswith(offer[0]):
+            return {"active_intent": intent, "offered_step": offer[1]}
+        if anchor := state.get("knowledge_turn"):
+            return {"active_intent": intent, "knowledge_turn": anchor}
         return {"active_intent": intent}
     # Уже открытый чат до обновления передавал только role и content.
     if turn["content"] == BLOCK_REASON:

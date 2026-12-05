@@ -6,7 +6,6 @@ import hashlib
 import json
 import logging
 import math
-import re
 import os
 from decimal import Decimal, DecimalException
 from time import monotonic, time
@@ -14,10 +13,9 @@ from time import monotonic, time
 import httpx
 from starlette.background import BackgroundTasks
 
-from .classification_prompt import last_user_message
 from .events import KB_ERROR, LOGIN, PROFILE_ERROR
 from .kb_index import KnowledgeIndex
-from .knowledge import KB_TOPICS, kb_card, validated_articles
+from .knowledge import KB_TOPICS, kb_card, requested_places, validated_articles
 from .subscriber import PROFILE_INTENTS, profile_event
 
 
@@ -44,15 +42,17 @@ def lookup_status(intent: int) -> str:
     return "Ищу в базе знаний…" if intent in KB_TOPICS else PROFILE_INTENTS[intent]
 
 
-def kb_search_text(context: dict, intent: int) -> str:
+def kb_search_turns(context: dict, intent: int, reference_turn: int, scope_turn: int) -> tuple[tuple[int, str], ...]:
+    """Модель выбирает недостающее условие из обезличенных реплик самого абонента."""
     question = context["message"]
-    if intent == 10 and re.fullmatch(r"(?:а (?:если )?)?(?:во?|на) [а-яё-]+(?: [а-яё-]+){0,2}[?.!]?", question, re.I):
-        return question
-    if len(question.split()) <= 4:
-        previous = last_user_message(context["history"])
-        if previous and previous.casefold() != question.casefold():
-            return f"{question} {previous}"
-    return question
+    prior = [turn["content"] for turn in context["history"] if turn["role"] == "user"]
+    turns = [(0, question)]
+    if 0 < reference_turn <= len(prior) and prior[-reference_turn] != question:
+        turns.append((reference_turn, prior[-reference_turn]))
+    if 0 < scope_turn <= len(prior) and scope_turn != reference_turn:
+        if intent != 10 or not any(requested_places([], text) for _, text in turns):
+            turns.append((scope_turn, prior[-scope_turn]))
+    return tuple(turns)
 
 
 def cache_scope(authorization: str) -> str | None:
@@ -82,7 +82,7 @@ def index_after_response(index: KnowledgeIndex, scope: str, intent: int, query: 
 async def lookup(
     client: httpx.AsyncClient, intent: int, request: str, context: dict,
     authorization: str, deadline: float, *, kb_index: KnowledgeIndex | None = None,
-    background: BackgroundTasks | None = None, last_charge: bool = False,
+    background: BackgroundTasks | None = None, last_charge: bool = False, reference_turn: int = 0, scope_turn: int = 0,
 ) -> dict:
     headers = {"Authorization": authorization}
     question = context["message"]
@@ -98,7 +98,8 @@ async def lookup(
             if in_kb:
                 scope = cache_scope(authorization) if kb_index is not None else None
                 generation = kb_index.generation if scope is not None else 0
-                query = kb_search_text(context, intent)
+                turns = kb_search_turns(context, intent, reference_turn, scope_turn)
+                query = " ".join(text for _, text in turns)
                 if len(query) > 500 or "[скрыто]" in query:
                     scope = None
                 if scope is not None:
@@ -108,7 +109,7 @@ async def lookup(
                         logger.warning("kb cache search failed error_type=%s", type(exc).__name__)
                         cached = []
                     if cached:
-                        event = kb_card(cached, question, intent, query=query)
+                        event = kb_card(cached, question, intent, query=query, turns=turns)
                         if event["type"] == "card":
                             logger.info("kb source=cache intent=%d ms=%.1f", intent, (monotonic() - started) * 1000)
                             return event
@@ -127,7 +128,7 @@ async def lookup(
             if sources and scope is not None and background is not None:
                 background.add_task(index_after_response, kb_index, scope, intent, query, sources, generation)
             logger.info("kb source=stand intent=%d ms=%.1f", intent, (monotonic() - started) * 1000)
-            return kb_card(sources, question, intent, query=query)
+            return kb_card(sources, question, intent, query=query, turns=turns)
         return profile_event(intent, response.json(parse_float=Decimal), request, question, last_charge=last_charge)
     except httpx.HTTPStatusError as exc:
         logger.warning("stand path=%s http_status=%s", path, exc.response.status_code)

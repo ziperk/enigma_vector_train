@@ -27,9 +27,12 @@ export function buildRequestHistory(messages, secrets) {
       content: content.length <= MAX_TURN_LENGTH ? content : Array.from(content).slice(0, MAX_TURN_LENGTH).join(''),
     };
     if (message.role === 'assistant' && message.dialogue_state) {
-      const { active_intent, pending_question } = message.dialogue_state;
+      const { active_intent, pending_question, alternative_intent, offered_step, knowledge_turn } = message.dialogue_state;
       turn.dialogue_state = { active_intent };
       if (pending_question != null) turn.dialogue_state.pending_question = redactChatText(pending_question, secrets);
+      if (alternative_intent != null) turn.dialogue_state.alternative_intent = alternative_intent;
+      if (offered_step != null) turn.dialogue_state.offered_step = offered_step;
+      if (knowledge_turn != null) turn.dialogue_state.knowledge_turn = knowledge_turn;
     }
     turns.push(turn);
     if (turn.role === 'user' && ++userMessages === MAX_USER_MESSAGES) break;
