@@ -324,6 +324,50 @@ class ChatTests(unittest.TestCase):
         ])
         self.assertFalse(card.get("buttons"))
 
+    def test_status_of_a_named_service(self):
+        self.profile = httpx.Response(200, json={
+            "available_services": [
+                {"id": 1, "name": "Роуминг", "is_active": True, "can_deactivate": True},
+                {"id": 2, "name": "АнтиАОН", "is_active": False, "can_activate": True},
+            ],
+            "billing": {"services": {"ownTariffService": [{"id": 3, "fullName": "Голосовая почта"}]}},
+        })
+        for request, name, value in (
+            ("Подключён ли у меня роуминг?", "Роуминг", "Подключено"),
+            ("У меня АнтиАОН подключён?", "АнтиАОН", "Не подключено"),
+            ("Проверь, подключена ли у меня услуга «Голосовая почта»?", "Голосовая почта", "Подключено"),
+        ):
+            with self.subTest(request=request):
+                self.calls.clear()
+                event = self.read_events(request, history=[])[-1]
+                self.assertEqual(self.calls, ["/profile"])
+                self.assertEqual(event["classification"]["intent_id"], 16)
+                self.assertEqual(event["rows"], [{"label": name, "value": value}])
+                self.assertFalse(event.get("buttons"))
+
+    def test_unknown_named_service_does_not_match_a_shorter_name(self):
+        self.profile = httpx.Response(200, json={"available_services": [
+            {"id": 1, "name": "Роуминг", "is_active": True},
+        ]})
+        for request in ("Подключён ли роуминг Бизнес?", "Подключён ли обещанный платёж?"):
+            with self.subTest(request=request):
+                self.calls.clear()
+                event = self.read_events(request, history=[])[-1]
+                self.assertEqual(self.calls, ["/profile"])
+                self.assertEqual(event["classification"]["intent_id"], 16)
+                self.assertIn("Не удалось подтвердить статус", event["text"])
+                self.assertFalse(event.get("buttons"))
+
+    def test_classifier_can_route_a_service_presence_question(self):
+        self.route = ("motif", 16, "self")
+        self.profile = httpx.Response(200, json={"available_services": [
+            {"id": 1, "name": "Роуминг", "is_active": True},
+            {"id": 2, "name": "АнтиАОН", "is_active": True},
+        ]})
+        event = self.read_events("Есть ли у меня роуминг?", history=[])[-1]
+        self.assertEqual(self.calls, ["/v1/systemone", "/profile"])
+        self.assertEqual(event["rows"], [{"label": "Роуминг", "value": "Подключено"}])
+
     def test_connected_services_from_models_and_empty_profile(self):
         self.enable_backup()
         self.route = ("motif", 16, "self")

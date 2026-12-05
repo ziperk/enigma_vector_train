@@ -16,7 +16,7 @@ from ..responses.generator import render_reply
 from ..responses.text import prepare_card
 from ..stand import lookup, lookup_status
 from ..subscriber.operations import LAST_PAYMENT_REQUEST, SHORT_CHARGE
-from ..subscriber.services import requests_promised_payment
+from ..subscriber.services import requests_promised_payment, service_status_name
 from .planning import choose_topic, resolve_turn, selected_read_topic
 from .routing import (
     ACTIVATION_CATALOGUE, CONNECTED_SERVICES_REQUEST, DEACTIVATION_CATALOGUE, TOP_UP_REQUEST,
@@ -73,6 +73,7 @@ async def plan_turn(subscriber: SubscriberMessage, request: str, history: list[d
         yield ask_for_request(state)
         return
     text = " ".join(subscriber.text.split())
+    status_service = service_status_name(text) if not subscriber.filtered else None
     selection = selected_read_topic(text, context) if not subscriber.filtered else None
     if selection:
         route = selection
@@ -80,7 +81,7 @@ async def plan_turn(subscriber: SubscriberMessage, request: str, history: list[d
         route = Classification(topic="motif", intent_id=5, decision="self")
     elif not subscriber.filtered and TOP_UP_REQUEST.fullmatch(text):
         route = Classification(topic="motif", intent_id=TOP_UP_INTENT, decision="self")
-    elif not subscriber.filtered and CONNECTED_SERVICES_REQUEST.fullmatch(text):
+    elif not subscriber.filtered and (CONNECTED_SERVICES_REQUEST.fullmatch(text) or status_service):
         route = Classification(topic="motif", intent_id=CONNECTED_SERVICES_INTENT, decision="self")
     elif not subscriber.filtered and ACTIVATION_CATALOGUE.fullmatch(text):
         route = Classification(topic="motif", intent_id=14, decision="clarify")
@@ -100,7 +101,7 @@ async def plan_turn(subscriber: SubscriberMessage, request: str, history: list[d
         route = Classification(topic="motif", intent_id=12, decision="self")
     elif not subscriber.filtered and state and state["active_intent"] == 4 and SHORT_CHARGE.fullmatch(subscriber.text):
         route = Classification(topic="motif", intent_id=4, decision="self")
-    elif not subscriber.filtered and requests_promised_payment(subscriber.text):
+    elif not subscriber.filtered and not status_service and requests_promised_payment(subscriber.text):
         route = Classification(topic="motif", intent_id=14, decision="self")
     if route is None:
         if state and state.get("alternative_intent"):
