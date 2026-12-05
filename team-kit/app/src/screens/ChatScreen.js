@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { runAgent } from '../agent';
+import { asHistoryText, buildRequestHistory } from '../chatHistory';
 import { getSessionSignal, getToken, handoff, loadChat, saveChat, withToken } from '../stand';
 import { IconBack, IconBot, IconSend, IconCopy, IconCheck } from '../icons';
 import Hourglass from '../components/Hourglass';
@@ -8,8 +9,6 @@ import TopUpSheet from '../components/TopUpSheet';
 
 const SUGGESTED = ['Не работает интернет', 'Почему списались деньги?', 'Сколько у меня осталось ГБ?'];
 const MAX_MESSAGE_LENGTH = 4000;
-const MAX_TURN_LENGTH = 8000;
-const MAX_HISTORY_LENGTH = 200;
 const now = () => new Date().toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
 let seq = 0;
 const nid = () => `${Date.now()}-${seq++}`;
@@ -30,10 +29,6 @@ function renderInline(text, keyBase) {
   return nodes;
 }
 const formatText = (t) => String(t || '').split('\n').map((line, i) => <p key={i}>{renderInline(line, i)}</p>);
-
-// Текст сообщения для истории, которую получает агент.
-const asHistoryText = (m) => m.text
-  || (m.card ? [m.card.title, ...(m.card.rows || []).map((r) => `${r.label}: ${r.value}`)].filter(Boolean).join('\n') : '');
 
 const emptyChat = () => ({ messages: [], persona: 'assistant' });
 
@@ -72,7 +67,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     try {
       const r = await handoff({ summary: ev.summary || '', question, checked: ev.checked || null, intent: ev.intent ?? null });
       setChat((prev) => ({ ...prev, persona: 'operator' }));
-      push({ role: 'assistant', system: true, text: `${r.message} Номер обращения: **${r.ticket_id}**.` });
+      push({ role: 'assistant', system: true, text: `${r.message} Номер обращения: **${r.ticket_id}**.`, dialogue_state: ev.dialogue_state });
     } catch (e) {
       if (!sessionSignal.aborted) push({ role: 'assistant', error: true, text: `Не удалось передать оператору: ${e.message}` });
     }
@@ -82,15 +77,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     const text = (raw !== undefined ? raw : input).trim();
     if (!text || text.length > MAX_MESSAGE_LENGTH || busy) return;
     setInput('');
-    const history = messagesRef.current
-      .filter((m) => !m.steps && !m.error && (m.role === 'user' || m.role === 'assistant'))
-      .map((m) => ({ role: m.role, content: String(asHistoryText(m)).trim() }))
-      .filter((m) => m.content)
-      .slice(-MAX_HISTORY_LENGTH)
-      .map(({ role, content }) => ({
-        role,
-        content: content.length <= MAX_TURN_LENGTH ? content : Array.from(content).slice(0, MAX_TURN_LENGTH).join(''),
-      }));
+    const history = buildRequestHistory(messagesRef.current);
     push({ role: 'user', text });
 
     if (persona === 'operator') {
@@ -116,10 +103,10 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
           }
         } else if (ev.type === 'message') {
           closeSteps();
-          push({ role: 'assistant', text: ev.text, buttons: ev.buttons, classification: ev.classification });
+          push({ role: 'assistant', text: ev.text, buttons: ev.buttons, classification: ev.classification, dialogue_state: ev.dialogue_state });
         } else if (ev.type === 'card') {
           closeSteps();
-          push({ role: 'assistant', card: { title: ev.title, rows: ev.rows || [] }, buttons: ev.buttons });
+          push({ role: 'assistant', card: { title: ev.title, rows: ev.rows || [] }, buttons: ev.buttons, dialogue_state: ev.dialogue_state });
         } else if (ev.type === 'handoff') {
           closeSteps();
           await doHandoff(ev);

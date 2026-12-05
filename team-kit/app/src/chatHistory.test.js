@@ -2,6 +2,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import { runAgent } from './agent';
+import { buildRequestHistory } from './chatHistory';
 import * as stand from './stand';
 
 jest.mock('./agent', () => ({ runAgent: jest.fn(), proactiveHint: async () => null }));
@@ -77,6 +78,91 @@ test('a reply arriving on another screen is restored and sent as dialogue histor
       { role: 'assistant', content: 'Проверили пакеты.' },
     ],
   }));
+});
+
+test('a clarification survives reload and each subsequent assistant turn carries its own topic', async () => {
+  const pending = { active_intent: 3, pending_question: 'Интернет не работает везде или в одном месте?' };
+  const balance = { active_intent: 15 };
+  const switchTopic = 'Сколько денег на счёте?';
+  runAgent.mockReturnValueOnce([{
+    type: 'message', text: pending.pending_question, dialogue_state: pending,
+    buttons: [{ kind: 'reply', label: switchTopic }],
+  }]);
+  await click(question);
+  await act(async () => root.render(null));
+  await act(async () => root.render(<App />));
+  await openChat();
+
+  runAgent.mockReturnValueOnce([{
+    type: 'card', title: 'Баланс', rows: [{ label: 'Доступно', value: '100 ₽' }],
+    dialogue_state: balance, buttons: [{ kind: 'reply', label: 'Подробнее' }],
+  }]);
+  await click(switchTopic);
+  const previous = [
+    { role: 'user', content: question },
+    { role: 'assistant', content: pending.pending_question, dialogue_state: pending },
+  ];
+  expect(runAgent).toHaveBeenLastCalledWith(expect.objectContaining({ history: previous }));
+
+  runAgent.mockReturnValueOnce([]);
+  await click('Подробнее');
+  expect(runAgent).toHaveBeenLastCalledWith(expect.objectContaining({ history: [
+    ...previous, { role: 'user', content: switchTopic },
+    { role: 'assistant', content: 'Баланс\nДоступно: 100 ₽', dialogue_state: balance },
+  ] }));
+  await click('Очистить');
+  runAgent.mockReturnValueOnce([]);
+  await click(question);
+  expect(runAgent).toHaveBeenLastCalledWith(expect.objectContaining({ history: [] }));
+});
+
+test('after reload the agent sees the last 20 customer messages and all their replies', async () => {
+  const exchanges = [];
+  for (let i = 1; i <= 21; i++) {
+    const text = i === 1 ? question : `Обращение ${i}`;
+    const state = { active_intent: 3, pending_question: `Где вы были при проверке №${i}?` };
+    runAgent.mockReturnValueOnce([
+      { type: 'status', label: 'Идёт проверка' },
+      { type: 'message', text: state.pending_question, dialogue_state: state },
+      {
+        type: 'card', title: 'Проверка', rows: [{ label: 'Номер', value: String(i) }],
+        buttons: [{ kind: 'reply', label: `Обращение ${i + 1}` }],
+      },
+    ]);
+    await click(text);
+    exchanges.push([
+      { role: 'user', content: text },
+      { role: 'assistant', content: state.pending_question, dialogue_state: state },
+      { role: 'assistant', content: `Проверка\nНомер: ${i}` },
+    ]);
+  }
+  // The 21st request can still use the very first exchange.
+  expect(runAgent).toHaveBeenLastCalledWith(expect.objectContaining({ history: exchanges.slice(0, 20).flat() }));
+
+  await act(async () => root.render(null));
+  await act(async () => root.render(<App />));
+  await openChat();
+  expect(document.body.textContent).toContain(question);
+  expect(document.body.textContent).not.toContain('Идёт проверка');
+  runAgent.mockReturnValueOnce([]);
+  await click('Обращение 22');
+  expect(runAgent).toHaveBeenLastCalledWith(expect.objectContaining({
+    message: 'Обращение 22', history: exchanges.slice(1).flat(),
+  }));
+});
+
+test('transport limit keeps complete recent exchanges, even with many replies per user', () => {
+  const manyReplies = Array.from({ length: 205 }, (_, i) => ({ role: 'assistant', text: `Ответ ${i}` }));
+  const messages = [{ role: 'user', text: question }, ...manyReplies];
+  const history = buildRequestHistory(messages);
+  expect(history).toHaveLength(200);
+  expect(history[0]).toEqual({ role: 'user', content: question });
+  expect(history[1].content).toBe('Ответ 6');
+  expect(history[199].content).toBe('Ответ 204');
+
+  const latest = { role: 'user', text: 'Есть новости?' };
+  expect(buildRequestHistory([...messages, latest, { role: 'assistant', error: true, text: 'Ошибка соединения' }]))
+    .toEqual([{ role: 'user', content: latest.text }]);
 });
 
 test('a delayed handoff from the previous subscriber cannot affect a new session', async () => {

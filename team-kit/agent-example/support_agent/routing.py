@@ -3,7 +3,8 @@
 import re
 
 from .classification_prompt import Classification, last_user_message
-from .events import CLARIFY, message, operator
+from .dialogue import BLOCK_DETAILS, BLOCK_OPTIONS, BLOCK_REASON, CALLS, NO_NUMBER, OPERATOR_OFFER, TOPIC_QUESTIONS
+from .events import CLARIFY, clarification, message, operator
 
 
 PHONE = re.compile(r"(?<!\d)(?:[78][\s().-]*)?9(?:[\s().-]*\d){9}(?!\d)")
@@ -14,44 +15,94 @@ REFUND = re.compile(
     r"(?:(?:мне|мои|ошибочный|списанные)\s+)*(?:деньги|денег|средств\w*|плат[её]ж\w*|списанное)\b",
     re.I,
 )
-CANCEL_NUMBER = re.compile(
-    r"\b(?:не\s+нуж(?:ен|на|но|ны)|отказаться\s+от\s+номера|расторгнуть\s+договор)\b",
-    re.I,
+END_SERVICE = re.compile(
+    r"(?:я )?(?:(?:ухожу|хочу уйти|решил[а]? уйти) (?:от вас|из мотива|к другому оператору)"
+    r"|(?:хочу |решил[а]? )(?:отказаться от (?:своего )?номера|расторгнуть договор(?: с вами)?)"
+    r"|(?:перехожу|хочу перейти) к другому оператору"
+    r"|(?:мне )?(?:мой |этот )?номер (?:мне )?(?:уже |больше )*не нужен)"
 )
+BLOCK_REQUEST = re.compile(r"(?:как |хочу |прошу )?(?:заблокируй(?:те)?|заблокировать|блокнуть) (?:мой |этот )?номер")
+NUMBER_ANSWER = re.compile(r"(?:он )?(?:мне )?(?:уже |больше |совсем )*не нужен")
 
 
-def direct_reply(route: Classification, request: str, history: list[dict[str, str]], question: str) -> dict | None:
+def requests_number_retirement(request: str, state: dict | None) -> bool:
+    """Однозначное волеизъявление абонента; остальные формулировки оценивает модель."""
+    text = " ".join(request.casefold().split()).strip(".! ")
+    if text.endswith("?"):
+        return False
+    about_number = bool(state and state.get("pending_question") in (BLOCK_REASON, BLOCK_OPTIONS))
+    # Учитываем только утверждения абонента целиком, чтобы отрицание,
+    # условие или последующее «передумал» не оформляли обращение.
+    clauses = re.split(r"\s*[,.;!?]+\s*", re.sub(r"^(?:здравствуйте|пожалуйста)\b[, ]*", "", text))
+    retiring = False
+    for clause in clauses:
+        if BLOCK_REQUEST.fullmatch(clause):
+            about_number = True
+        elif END_SERVICE.fullmatch(clause) or (about_number and NUMBER_ANSWER.fullmatch(clause)):
+            retiring = True
+        else:
+            return False
+    return retiring
+
+
+def offer_operator(question: str, intent: int) -> dict:
+    buttons = [operator(question, intent, "Абонент запросил помощь оператора.", offer=True)]
+    return clarification(OPERATOR_OFFER, intent, buttons) if intent else message(OPERATOR_OFFER, buttons)
+
+
+def refers_to_phone(request: str, history: list[dict]) -> bool:
+    return bool(PHONE.search(request) or (PREVIOUS_NUMBER.search(request) and PHONE.search(last_user_message(history))))
+
+
+def direct_reply(route: Classification, request: str, question: str, state: dict | None = None, *,
+                 mentions_phone: bool = False, retiring_number: bool = False) -> dict | None:
     """Вернуть готовое событие или передать сценарий обработчику стенда.
 
-    Исходный текст нужен для проверки номера и намерения. В резюме
-    оператора передаём уже обезличенный вопрос.
+    Намерение проверяем по тексту обращения после фильтрации. В резюме
+    оператора передаём обезличенный вопрос.
     """
     intent = route.intent_id
     if route.topic == "off_topic":
         return message("Я помогаю с услугами МОТИВ. Могу проверить счёт, услуги или помочь с настройками связи.")
-    if route.topic == "motif" and intent == 6 and route.decision == "clarify":
-        return message("Почему нужна блокировка номера? Телефон потерян, украден или номер вам больше не нужен?")
+    same_topic = state and state["active_intent"] == intent
+    pending = state.get("pending_question") if same_topic else None
+    if route.topic == "motif" and intent and route.decision == "clarify":
+        if pending == OPERATOR_OFFER:
+            return offer_operator(question, intent)
+        prompt = pending or TOPIC_QUESTIONS[intent]
+        if pending == BLOCK_REASON:
+            prompt = BLOCK_OPTIONS
+        elif intent == 6 and same_topic and not pending:
+            prompt = BLOCK_DETAILS
+        return clarification(prompt, intent)
     if route.topic == "unclear" or route.decision == "clarify":
         return CLARIFY
 
-    if PHONE.search(request) or (PREVIOUS_NUMBER.search(request) and PHONE.search(last_user_message(history))):
-        return message("Могу проверить только ваш счёт. Повторите вопрос без номера.")
+    if mentions_phone:
+        prompt = NO_NUMBER
+        text = f"Могу проверить только ваш счёт. {prompt}"
+        return clarification(text, intent, pending_question=prompt) if intent else message(text)
     if intent in (4, 5) and REFUND.match(request):
         return operator(question, intent, "Абонент просит проверить возврат средств.")
     if route.decision == "handoff":
-        if intent == 6 and CANCEL_NUMBER.search(request):
+        if intent == 6 and retiring_number:
             return operator(question, intent, "Уточните причину отказа от номера и обсудите условия обслуживания.")
-        return message("Передать вопрос оператору?", [
-            operator(question, intent, "Абонент запросил помощь оператора.", offer=True),
-        ])
+        return offer_operator(question, intent)
 
     if intent == 0:
         return CLARIFY
     if intent == 3:
-        return message(
-            "Включите и выключите авиарежим, затем проверьте, видит ли телефон SIM. "
-            "Если связи всё ещё нет, укажите, работают ли входящие и исходящие звонки.",
+        if pending == CALLS:
+            return message(
+                "Если проблема со звонками сохраняется, оператор может проверить связь по вашему номеру.",
+                [operator(question, intent, "Абонент уточнил, какие звонки не работают.", offer=True)],
+            )
+        prompt = CALLS
+        return clarification(
+            f"Включите и выключите авиарежим, затем проверьте, видит ли телефон SIM. {prompt}",
+            intent,
             [operator(question, intent, "Абонент сообщает, что нет связи.", offer=True)],
+            pending_question=prompt,
         )
     if intent == 6:
         return message(

@@ -11,15 +11,20 @@ import main
 from support_agent import stand
 from support_agent.events import CLARIFY, LOGIN, PROFILE_ERROR
 
+from test_jev_fixtures import jev_choices
+
 
 class ChatTests(unittest.TestCase):
     def setUp(self):
         self.calls = []
+        self.provider_failures = {}
         self.timeout = False
         self.confidences = {}
         self.enterContext(patch.dict(os.environ, FALLBACK_LLM_BASE_URL="", FALLBACK_LLM_MODEL="",
-                                     JEV_MIN_CONFIDENCE="", CHAT_HISTORY_MAX_TURNS="16"))
-        self.route = ("motif", "intent_15", "self")
+                                     JEV_MIN_CONFIDENCE=""))
+        os.environ.pop("CHAT_HISTORY_MAX_USER_MESSAGES", None)
+        os.environ.pop("CHAT_HISTORY_MAX_TURNS", None)
+        self.route = ("motif", 15, "self")
         self.profile = httpx.Response(200, json={
             "billing": {"balance": [{"sum": "100.01"}, {"sum": -0.1}]}
         })
@@ -30,7 +35,17 @@ class ChatTests(unittest.TestCase):
         self.enterContext(patch.object(stand, "STAND_URL", "https://stand.test"))
         client = httpx.AsyncClient
         self.enterContext(patch.object(httpx, "AsyncClient", side_effect=lambda **kw:
-            client(transport=httpx.MockTransport(self.respond), **kw)))
+            client(transport=httpx.MockTransport(self.respond_with_failures), **kw)))
+
+    def respond_with_failures(self, request):
+        response = self.respond(request)
+        failures = self.provider_failures.get(request.url.path)
+        if not failures:
+            return response
+        failure = failures.pop(0)
+        if isinstance(failure, httpx.TransportError):
+            raise failure
+        return httpx.Response(failure)
 
     def respond(self, request):
         self.calls.append(request.url.path)
@@ -58,17 +73,18 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(request.headers["Authorization"], "Bearer model-key")
                 self.context = context
                 topic, intent, decision = self.route
-                labels = {"topic": topic, "intent_id": int(intent.removeprefix("intent_")), "decision": decision}
+                labels = {"topic": topic, "intent_id": intent, "decision": decision}
             return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(labels)}}]})
         self.assertEqual(request.headers["Authorization"], "Bearer model-key")
         self.context = payload["state"]
         if self.timeout:
             raise httpx.ReadTimeout("timeout")
-        fields = ("topic", "intent_id", "decision")
+        topic, intent, decision = self.route
+        fields = jev_choices(topic, intent, decision)
         self.assertEqual(set(payload["questions"]), set(fields))
         return httpx.Response(200, json={"answers": {
             field: {"type": "choice", "choice": value, "confidence": self.confidences.get(field)}
-            for field, value in zip(fields, self.route)
+            for field, value in fields.items()
         }})
 
     def read_events(self, message, *, history=None, authorization="Bearer subscriber-token"):
@@ -100,6 +116,45 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(self.ask("Баланс")["title"], "Ваш счёт")
         self.assertEqual(self.calls, ["/v1/systemone", "/v1/chat/completions", "/profile"])
 
+    def test_primary_recovers_on_third_retry(self):
+        self.enable_backup()
+        self.provider_failures["/v1/systemone"] = [503, 429, 502]
+        with patch("classifier.CHAT_RETRY_DELAY", 0):
+            self.assertEqual(self.ask("Баланс")["title"], "Ваш счёт")
+        self.assertEqual(self.calls, ["/v1/systemone"] * 4 + ["/profile"])
+
+    def test_fallback_retries_after_primary_exhausts_retries(self):
+        self.enable_backup()
+        self.provider_failures["/v1/systemone"] = [503] * 5
+        self.provider_failures["/v1/chat/completions"] = [httpx.ConnectError("unavailable")]
+        with patch("classifier.CHAT_RETRY_DELAY", 0):
+            self.assertEqual(self.ask("Баланс")["title"], "Ваш счёт")
+        self.assertEqual(self.calls, ["/v1/systemone"] * 4 + ["/v1/chat/completions"] * 2 + ["/profile"])
+
+    def test_fallback_exhausts_retries_after_primary_auth_error(self):
+        self.enable_backup()
+        self.provider_failures["/v1/systemone"] = [401]
+        self.provider_failures["/v1/chat/completions"] = [503] * 5
+        with patch("classifier.CHAT_RETRY_DELAY", 0):
+            self.assertEqual(self.ask("Баланс"), CLARIFY)
+        self.assertEqual(self.calls, ["/v1/systemone"] + ["/v1/chat/completions"] * 4)
+
+    def test_primary_uses_fallback_when_retry_delay_exceeds_budget(self):
+        self.enable_backup()
+        self.provider_failures["/v1/systemone"] = [503]
+        with patch("classifier.CHAT_RETRY_DELAY", 3):
+            self.assertEqual(self.ask("Баланс")["title"], "Ваш счёт")
+        self.assertEqual(self.calls, ["/v1/systemone", "/v1/chat/completions", "/profile"])
+
+    def test_contextual_gpt_connection_errors_share_one_retry_limit(self):
+        path = "/v1/chat/completions"
+        self.provider_failures[path] = [httpx.ConnectTimeout("connect"), *[httpx.ConnectError("unavailable")] * 5]
+        history = [{"role": "assistant", "content": "Какой остаток проверить?", "dialogue_state": {"active_intent": 13}}]
+        with patch.dict(os.environ, LLM_MODEL="gpt-5.4-mini"), patch("classifier.CHAT_RETRY_DELAY", 0):
+            event = self.read_events("Минуты", history=history)[-1]
+        self.assertEqual(self.calls, [path] * 4)
+        self.assertEqual(event["dialogue_state"], {"active_intent": 13})
+
     def test_confidence_uses_backup_below_threshold(self):
         self.enable_backup()
         for field in ("topic", "intent_id", "decision"):
@@ -115,14 +170,24 @@ class ChatTests(unittest.TestCase):
 
     def test_irrelevant_confidence_does_not_use_backup(self):
         self.enable_backup()
-        self.route = ("off_topic", "intent_0", "handoff")
+        self.route = ("off_topic", 0, "handoff")
         self.confidences = {"topic": 0.9, "intent_id": 0.1, "decision": 0.1}
         self.assertEqual(self.ask("Посоветуй фильм")["type"], "message")
         self.assertEqual(self.calls, ["/v1/systemone"])
 
+    def test_uncertain_specific_goal_uses_backup_even_when_jev_would_clarify(self):
+        self.enable_backup()
+        self.confidences = {"intent_id": 0.3, "decision": 1.0, "topic": 1.0}
+        for intent in (0, 6):
+            with self.subTest(intent=intent):
+                self.calls.clear()
+                self.route = ("motif", intent, "clarify")
+                self.assertEqual(self.ask("Баланс")["title"], "Ваш счёт")
+                self.assertEqual(self.calls, ["/v1/systemone", "/v1/chat/completions", "/profile"])
+
     def test_invalid_labels_and_budget(self):
         self.enable_backup()
-        self.route = ("motif", "intent_99", "self")
+        self.route = ("motif", 99, "self")
         self.backup["intent_id"] = "15"
         self.assertEqual(self.ask("Баланс"), CLARIFY)
         self.assertEqual(self.calls, ["/v1/systemone", "/v1/chat/completions"])
@@ -136,7 +201,7 @@ class ChatTests(unittest.TestCase):
         for topic, decision in [("off_topic", "handoff"), ("unclear", "clarify"),
                                 ("motif", "clarify"), ("motif", "handoff")]:
             self.calls.clear()
-            self.route = (topic, "intent_0", decision)
+            self.route = (topic, 0, decision)
             self.assertEqual(self.ask("Вопрос")["type"], "message")
             self.assertEqual(self.calls, ["/v1/systemone"])
 
@@ -166,7 +231,7 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(card["rows"][0]["value"], "99,91 ₽")
 
     def test_tariff(self):
-        self.route = ("motif", "intent_2", "self")
+        self.route = ("motif", 2, "self")
         self.profile = httpx.Response(200, json={
             "billing": {"tariff": {"tariffPlan": {
                 "name": "Тестовый тариф", "nextChargeDate": "10.12.2026",
@@ -183,7 +248,7 @@ class ChatTests(unittest.TestCase):
         ])
 
     def test_resource_packs(self):
-        self.route = ("motif", "intent_13", "self")
+        self.route = ("motif", 13, "self")
         self.profile = httpx.Response(200, json={"billing": {"resourcePack": [
             {"unit_name": "Гб", "volume": 0, "nominal": 10},
             {"unit_name": "Мин", "volume": "52", "nominal": "100"},
@@ -199,7 +264,7 @@ class ChatTests(unittest.TestCase):
         ])
 
     def test_empty_resource_packs(self):
-        self.route = ("motif", "intent_13", "self")
+        self.route = ("motif", 13, "self")
         self.profile = httpx.Response(200, json={"billing": {"resourcePack": []}})
         event = self.ask("Какие у меня остатки пакетов?")
         self.assertEqual(event["type"], "message")
@@ -214,13 +279,13 @@ class ChatTests(unittest.TestCase):
     def test_followup_about_number_from_history(self):
         history = [{"role": "user", "content": "Проверьте номер 9000000002"}]
         history.extend([{"role": "assistant", "content": "Что вы хотите проверить?"}] * 9)
-        with patch.dict(os.environ, CHAT_HISTORY_MAX_TURNS="2"):
+        with patch.dict(os.environ, CHAT_HISTORY_MAX_USER_MESSAGES="1"):
             event = self.read_events("Какой по нему баланс?", history=history)[-1]
         self.assertIn("только ваш счёт", event["text"])
         self.assertEqual(self.calls, ["/v1/systemone"])
 
     def test_kb_search_uses_redacted_followup_context(self):
-        self.route = ("motif", "intent_10", "self")
+        self.route = ("motif", 10, "self")
         self.enable_backup()
         self.backup["intent_id"] = 10
         history = [
@@ -234,7 +299,7 @@ class ChatTests(unittest.TestCase):
             ("jev-latest", True, ["/v1/systemone", "/v1/chat/completions"]),
         ]:
             with self.subTest(model=model, timeout=timeout), patch.dict(
-                os.environ, LLM_MODEL=model, CHAT_HISTORY_MAX_TURNS="2",
+                os.environ, LLM_MODEL=model, CHAT_HISTORY_MAX_USER_MESSAGES="1",
             ):
                 self.timeout = timeout
                 self.calls.clear()
@@ -253,23 +318,69 @@ class ChatTests(unittest.TestCase):
                 for excluded in ("9000000002", "456789", "subscriber-token", "Для какой страны?", "баланс"):
                     self.assertNotIn(excluded, self.kb_query)
 
-    def test_history_window_bounds_and_turn_length(self):
-        long_turn = {"role": "user", "content": "Начало " + "я" * 1000 + " конец"}
-        history = [{"role": "assistant", "content": "Ранее"}] * 50 + [long_turn]
-        for setting, count in [("0", 1), ("51", 50), ("ошибка", 16)]:
-            with self.subTest(setting=setting), patch.dict(os.environ, CHAT_HISTORY_MAX_TURNS=setting):
+    def test_both_providers_get_twenty_previous_customer_messages_and_their_replies(self):
+        self.enable_backup()
+        self.timeout = True
+        self.backup["dialogue_act"] = "followup"
+        history = []
+        expected = []
+        for letter in "abcdefghijklmnopqrstu":
+            turns = [
+                {"role": "user", "content": f"Вопрос клиента {letter}"},
+                {"role": "assistant", "content": f"Ответ агента {letter}"},
+                {"role": "assistant", "content": f"Дополнение {letter}"},
+            ]
+            if letter != "a":
+                expected.extend(turn.copy() for turn in turns)
+            turns[-1]["dialogue_state"] = {"active_intent": 6 if letter < "m" else 15}
+            history.extend(turns)
+
+        self.read_events("Какой у меня баланс?", history=history)
+
+        self.assertEqual(self.calls, ["/v1/systemone", "/v1/chat/completions", "/profile"])
+        self.assertEqual(self.context, {
+            "message": "Какой у меня баланс?",
+            "dialogue_state": {"active_intent": 15},
+            "history": expected,
+        })
+
+    def test_history_user_message_limit_and_turn_length(self):
+        history = [{"role": "user", "content": f"Реплика {c}"} for c in "abcdefghijklmnopqrstu"]
+        history[-1]["content"] = "Начало " + "я" * 1000 + " конец"
+        for setting, count in [("0", 1), ("3", 3), ("51", 20), ("ошибка", 20)]:
+            with self.subTest(setting=setting), patch.dict(os.environ, CHAT_HISTORY_MAX_USER_MESSAGES=setting):
                 self.read_events("Баланс", history=history)
-                self.assertEqual(len(self.context["history"]), count)
-                self.assertEqual(self.context["history"][-1]["content"], long_turn["content"][:1000])
+                self.assertEqual(self.context["history"], [
+                    {"role": "user", "content": turn["content"][:1000]} for turn in history[-count:]
+                ])
+
+    def test_both_providers_get_only_safe_text_from_a_stateful_reply(self):
+        self.enable_backup()
+        self.timeout = True
+        self.backup["dialogue_act"] = "followup"
+        history = [
+            {"role": "user", "content": "Проверьте мой счёт"},
+            {"role": "assistant", "dialogue_state": {"active_intent": 15},
+             "content": "Ваш счёт\nПочта: test@example.org\nТелефон: 9000000002\n"
+                        "Квитанция: https://example.test/receipt/demo\ntopic=sample"},
+        ]
+        self.read_events("А сейчас?", history=history)
+        self.assertEqual(self.calls, ["/v1/systemone", "/v1/chat/completions", "/profile"])
+        reply = self.context["history"][-1]
+        self.assertEqual(reply["role"], "assistant")
+        for fragment in ("Ваш счёт", "Почта", "Телефон", "[скрыто]"):
+            self.assertIn(fragment, reply["content"])
+        for fragment in ("test@example.org", "9000000002", "https://", "receipt/demo", "topic=", "sample"):
+            self.assertNotIn(fragment, reply["content"])
 
     def test_routes_without_profile(self):
         for message, route, expected in [
-            ("Здравствуйте", ("unclear", "intent_0", "clarify"), "Что вы хотите"),
-            ("Посоветуй фильм", ("off_topic", "intent_0", "handoff"), "Я помогаю"),
-            ("Баланс", ("motif", "intent_99", "self"), "Что вы хотите"),
-            ("Баланс 9000000002", ("motif", "intent_15", "self"), "только ваш"),
-            ("Тариф 9000000002", ("motif", "intent_2", "self"), "только ваш"),
-            ("Остатки 9000000002", ("motif", "intent_13", "self"), "только ваш"),
+            ("Здравствуйте", ("unclear", 0, "clarify"), "Что вы хотите"),
+            ("Посоветуй фильм", ("off_topic", 0, "handoff"), "Я помогаю"),
+            ("Баланс", ("motif", 99, "self"), "Что вы хотите"),
+            ("Баланс 9000000002", ("motif", 15, "self"), "только ваш"),
+            ("Тариф 9000000002", ("motif", 2, "self"), "только ваш"),
+            ("Остатки 9000000002", ("motif", 13, "self"), "только ваш"),
         ]:
             with self.subTest(message=message):
                 self.calls.clear()
@@ -318,7 +429,7 @@ class ChatTests(unittest.TestCase):
         ]:
             with self.subTest(intent=intent):
                 self.calls.clear()
-                self.route = ("motif", f"intent_{intent}", "self")
+                self.route = ("motif", intent, "self")
                 event = self.ask(question)
                 self.assertEqual({key: event[key] for key in expected}, expected)
                 self.assertEqual(self.calls, ["/v1/systemone"] + ([endpoint] if endpoint else []))
@@ -329,17 +440,17 @@ class ChatTests(unittest.TestCase):
                     self.assertEqual(button["action"], "deactivate" if intent == 9 else "activate")
 
     def test_return_and_service_permissions(self):
-        self.route = ("motif", "intent_4", "self")
+        self.route = ("motif", 4, "self")
         self.assertEqual(self.ask("Верните деньги за подписку")["type"], "handoff")
         self.assertEqual(self.calls, ["/v1/systemone"])
-        self.route = ("motif", "intent_14", "self")
+        self.route = ("motif", 14, "self")
         self.profile = httpx.Response(200, json={"available_services": [
             {"id": 1740, "name": "Пакет 3 ГБ", "is_active": False, "can_activate": False},
         ]})
         self.assertEqual([b["kind"] for b in self.ask("Добавьте 3 ГБ")["buttons"]], ["handoff"])
 
     def test_diagnosis_priority(self):
-        self.route = ("motif", "intent_1", "self")
+        self.route = ("motif", 1, "self")
         profile = {
             "billing": {
                 "balance": [{"sum": "-5"}],
@@ -400,7 +511,7 @@ class ChatTests(unittest.TestCase):
         ):
             with self.subTest(question=question):
                 self.calls.clear()
-                self.route = ("motif", "intent_6", decision)
+                self.route = ("motif", 6, decision)
                 event = self.ask(question)
                 self.assertEqual(event["type"], event_type)
                 self.assertEqual(event["classification"], {"topic": "motif", "intent_id": 6, "decision": decision})
@@ -408,7 +519,7 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(self.calls, ["/v1/systemone"])
 
     def test_number_block_handoff_without_cancellation(self):
-        self.route = ("motif", "intent_6", "handoff")
+        self.route = ("motif", 6, "handoff")
         event = self.ask("Нужна помощь с блокировкой номера")
         self.assertEqual(event["type"], "message")
         self.assertEqual([button["kind"] for button in event["buttons"]], ["handoff"])

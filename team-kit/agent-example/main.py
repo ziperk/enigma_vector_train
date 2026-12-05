@@ -1,39 +1,56 @@
 """HTTP API чата МОТИВ."""
 import json
+from contextlib import asynccontextmanager
 from typing import Literal
 
-from fastapi import FastAPI, Header
+from fastapi import BackgroundTasks, FastAPI, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from support_agent.chat import handle
+from support_agent.dialogue import DialogueState
+from support_agent.kb_index import KnowledgeIndex
 
-app = FastAPI(title="Агент поддержки МОТИВ")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.kb_index = KnowledgeIndex()
+    yield
+
+
+app = FastAPI(title="Агент поддержки МОТИВ", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
 class Turn(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
-    role: Literal["user", "assistant"]
     content: str = Field(min_length=1, max_length=8000)
+
+
+class UserTurn(Turn):
+    role: Literal["user"]
+
+
+class AssistantTurn(Turn):
+    role: Literal["assistant"]
+    dialogue_state: DialogueState | None = None
 
 
 class ChatIn(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     message: str = Field(min_length=1, max_length=4000)
-    history: list[Turn] = Field(default_factory=list, max_length=200)
+    history: list[UserTurn | AssistantTurn] = Field(default_factory=list, max_length=200)
 
 
 @app.post("/chat")
-async def chat(body: ChatIn, authorization: str = Header("")):
+async def chat(body: ChatIn, request: Request, background: BackgroundTasks, authorization: str = Header("")):
     history = [turn.model_dump() for turn in body.history]
 
     async def stream():
-        async for event in handle(body.message, history, authorization):
+        async for event in handle(body.message, history, authorization, request.app.state.kb_index, background):
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
-    return StreamingResponse(stream(), media_type="text/event-stream")
+    return StreamingResponse(stream(), media_type="text/event-stream", background=background)
 
 
 @app.post("/chat/proactive")
