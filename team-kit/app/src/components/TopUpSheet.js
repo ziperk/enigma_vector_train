@@ -1,6 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { getProfile, createPaymentLink, getPaymentStatus, withToken } from '../stand';
 
+const PAYMENT_MESSAGES = {
+  paid: 'Оплата подтверждена.',
+  pending: 'Платёж пока не подтверждён. Проверьте статус ещё раз после оплаты.',
+  expired: 'Срок действия ссылки истёк.',
+};
 const PRESETS = [100, 300, 500, 1000];
 const money = (x) => Number(x).toLocaleString('ru-RU', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
 
@@ -21,6 +26,8 @@ export default function TopUpSheet({ amount: initial, onDone, onClose }) {
   const value = Number(String(amount).replace(',', '.'));
   const valid = Number.isFinite(value) && value >= 1 && Math.abs(value * 100 - Math.round(value * 100)) < 1e-6;
 
+  const canVerify = status !== 'paid' && status !== 'expired';
+
   const create = async () => {
     setError('');
     setBusy(true);
@@ -34,7 +41,7 @@ export default function TopUpSheet({ amount: initial, onDone, onClose }) {
   };
 
   const verify = async () => {
-    if (checking.current || status === 'paid' || status === 'expired') return;
+    if (checking.current || !canVerify) return;
     if (!link.payment_id) {
       setError('Стенд не вернул номер платежа. Проверьте пополнение в истории счёта.');
       return;
@@ -44,7 +51,7 @@ export default function TopUpSheet({ amount: initial, onDone, onClose }) {
     setBusy(true);
     try {
       const payment = await getPaymentStatus(link.payment_id);
-      if (!['pending', 'paid', 'expired'].includes(payment.status)) {
+      if (!Object.keys(PAYMENT_MESSAGES).includes(payment.status)) {
         setError('Стенд вернул неизвестный статус платежа. Попробуйте проверить ещё раз.');
         return;
       }
@@ -88,16 +95,14 @@ export default function TopUpSheet({ amount: initial, onDone, onClose }) {
         ) : (
           <>
             <div className="sheet-tt">Оплата {money(link.amount_rub)} ₽</div>
-            {status === 'paid' && <div className="sheet-note" role="status">Оплата подтверждена.</div>}
-            {status === 'pending' && <div className="sheet-note" role="status">Платёж пока не подтверждён. Проверьте статус ещё раз после оплаты.</div>}
-            {status === 'expired' && <div className="sheet-note" role="status">Срок действия ссылки истёк.</div>}
+            {status && <div className="sheet-note" role="status">{PAYMENT_MESSAGES[status]}</div>}
             {error && <div className="form-err" role="alert">{error}</div>}
-            {status !== 'paid' && status !== 'expired' && (
+            {canVerify && (
               <a className="btn-fill btn-block" style={{ textAlign: 'center', textDecoration: 'none' }}
                 href={withToken(link.url)} target="_blank" rel="noopener noreferrer">Перейти к оплате</a>
             )}
             <div className="sheet-btns">
-              {status !== 'paid' && status !== 'expired' && (
+              {canVerify && (
                 <button className="btn-ghost" style={{ flex: 1 }} disabled={busy} onClick={verify}>
                   {busy ? 'Проверяем платёж…' : status === 'pending' ? 'Проверить ещё раз' : 'Я оплатил(а)'}
                 </button>

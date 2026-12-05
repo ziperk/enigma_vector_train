@@ -7,7 +7,7 @@ from ..dialogue.state import BALANCE_OFFER, CHARGE_TERMS_OFFER, CONNECTED_SERVIC
 
 CARD_FOLLOWUPS = {
     2: TARIFF_OFFER,
-    4: "Какое из списаний вы хотите проверить подробнее?",
+    4: "Если хотите оспорить списание, позовите оператора.",
     5: "Какое пополнение вы хотите проверить подробнее?",
     15: BALANCE_OFFER,
 }

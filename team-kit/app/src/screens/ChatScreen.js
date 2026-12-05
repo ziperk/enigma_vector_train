@@ -18,8 +18,8 @@ const nid = () => `${Date.now()}-${seq++}`;
 const emptyChat = () => ({ messages: [], persona: 'assistant', usedActions: [] });
 
 function assistantReply(event) {
-  const { type, text, buttons, classification, dialogue_state } = event;
-  const reply = { role: 'assistant', dialogue_state };
+  const { type, text, buttons, classification, dialogue_state, diagnosis_ref } = event;
+  const reply = { role: 'assistant', dialogue_state, diagnosis_ref };
   switch (type) {
     case 'message':
       return { ...reply, text, buttons, classification };
@@ -186,15 +186,11 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     try {
       const result = await confirmService(queryId, code);
       if (sessionSignal.aborted) return null;
-      let active;
-      try {
-        const profile = await getProfile();
-        active = profile.available_services?.find((service) => Number(service.id) === Number(sheet.service_id))?.is_active;
-      } catch {
-        // Подтверждение уже прошло. Ошибка чтения профиля не должна повторно отправлять SMS-код.
-      }
-      const expectedActive = action === 'activate';
-      const verified = typeof active === 'boolean' && active === expectedActive;
+      // Ошибка чтения после подтверждения не должна повторно отправлять SMS-код.
+      const active = await getProfile().then((profile) =>
+        profile.available_services?.find((item) => Number(item.id) === Number(sheet.service_id))?.is_active
+      ).catch(() => undefined);
+      const verified = active === (action === 'activate');
       return sessionSignal.aborted ? null : { ...result, verified };
     } catch (error) {
       if (sessionSignal.aborted) return null;

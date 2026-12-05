@@ -1,5 +1,6 @@
 """Объяснение списаний и проверка последних платежей."""
 import re
+from collections import Counter
 
 from ..responses.events import message, operator
 from .account import balance, number, rubles
@@ -13,6 +14,8 @@ CHARGE_KINDS = {
     "fee": ("Плата за услуги и тариф", r"тариф\w*|абонплат\w*|подписк\w*"),
 }
 SHORT_CHARGE = re.compile(r"(?:за |по )?(?:" + "|".join(pattern for _, pattern in CHARGE_KINDS.values()) + r")[.!?]?", re.I)
+OPERATION_DATE = re.compile(r"(?:[0-9]{2}\.[0-9]{2}\.[0-9]{4}|[0-9]{4}-[0-9]{2}-[0-9]{2})"
+                            r"(?:[ T][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:[0-9]{2})?)?")
 
 
 def charges_card(profile: dict, question: str, request: str) -> dict:
@@ -24,8 +27,8 @@ def charges_card(profile: dict, question: str, request: str) -> dict:
         operations = [operation for operation in operations if operation.get("type") == charge_kind]
     services = {service["id"]: service for service in available(profile)}
     kinds = {"fee": "Плата за услугу или тариф", "call": "Звонок", "sms": "SMS"}
-    rows, buttons = [], {}
-    for operation in operations[:5]:
+    displayed, buttons = Counter(), {}
+    for index, operation in enumerate(operations[:5]):
         price = number(operation.get("price"))
         if price is None:
             continue
@@ -35,7 +38,15 @@ def charges_card(profile: dict, question: str, request: str) -> dict:
             name = service["name"]
             if price > 0 and (button := service_button(service, "deactivate")):
                 buttons[service["id"]] = button
-        rows.append({"label": name, "value": rubles(price)})
+        date = operation.get("date")
+        dated = isinstance(date, str) and OPERATION_DATE.fullmatch(date.strip())
+        # Строки без даты показываем с количеством записей, поскольку они могут быть разными операциями.
+        label = f"{name} · {date.strip().replace('T', ' ')}" if dated else name
+        displayed[label, rubles(price), index if dated else None] += 1
+    rows = [
+        {"label": f"{label} (×{count}, без дат)" if count > 1 else label, "value": value}
+        for (label, value, _), count in displayed.items()
+    ]
     offer = operator(question, 4, "Абонент просит уточнить причину списания.",
                      ["Детализация"], offer=True)
     if not rows:
@@ -43,11 +54,8 @@ def charges_card(profile: dict, question: str, request: str) -> dict:
             title = CHARGE_KINDS[charge_kind][0].lower()
             return message(f"В доступной детализации не нашёл операции по запросу «{title}». Если списание было, его сможет проверить оператор.", [offer])
         return message("В профиле нет операций с суммами для объяснения списания.", [offer])
-    card = {"type": "card", "title": CHARGE_KINDS[charge_kind][0] if charge_kind else "Операции из детализации",
+    return {"type": "card", "title": CHARGE_KINDS[charge_kind][0] if charge_kind else "Операции из детализации",
             "rows": rows, "buttons": [*buttons.values(), offer]}
-    if charge_kind:
-        card["follow_up"] = "Если нужно выяснить причину конкретного списания из списка, позовите оператора."
-    return card
 
 
 def payments_card(profile: dict, question: str) -> dict:

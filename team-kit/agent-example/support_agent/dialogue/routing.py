@@ -108,7 +108,7 @@ def known_boundary(route: Classification, request: str) -> Classification:
         or (route.intent_id == 9 and route.decision == "handoff" and DISABLE_INSTRUCTIONS.fullmatch(text)
             and not BILLING_DISPUTE.search(text))
     ):
-        return Classification(topic="motif", intent_id=route.intent_id, decision="self")
+        return Classification.motif(route.intent_id)
     return route
 
 

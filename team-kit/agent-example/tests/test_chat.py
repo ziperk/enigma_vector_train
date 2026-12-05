@@ -711,6 +711,20 @@ class ChatTests(unittest.TestCase):
                     self.assertEqual(button["service_id"], 81 if intent == 9 else 1740)
                     self.assertEqual(button["action"], "deactivate" if intent == 9 else "activate")
 
+    def test_charge_card_groups_undated_rows_and_keeps_dated_operations(self):
+        self.route = ("motif", 4, "self")
+        fee = {"type": "fee", "price": "313"}
+        self.profile = httpx.Response(200, json={"detalization": {"operations": [
+            fee, {"type": "call", "price": "13"}, fee,
+            {**fee, "date": "20.10.2026"}, {**fee, "date": "20.11.2026"},
+        ]}})
+        self.assertEqual(self.ask("За что списали деньги?")["rows"], [
+            {"label": "Плата за услугу или тариф (×2, без дат)", "value": "313,00 ₽"},
+            {"label": "Звонок", "value": "13,00 ₽"},
+            {"label": "Плата за услугу или тариф · 20.10.2026", "value": "313,00 ₽"},
+            {"label": "Плата за услугу или тариф · 20.11.2026", "value": "313,00 ₽"},
+        ])
+
     def test_return_and_service_permissions(self):
         self.route = ("motif", 4, "self")
         self.assertEqual(self.ask("Верните деньги за подписку")["type"], "handoff")
@@ -741,9 +755,11 @@ class ChatTests(unittest.TestCase):
                 self.profile = httpx.Response(200, json=profile)
                 event = self.ask("Почему не работает интернет?")
                 self.assertIn(text, event["text"])
+                self.assertEqual(event["buttons"][-1]["kind"], "handoff")
                 if amount is not None:
                     self.assertEqual(event["buttons"][0]["amount"], amount)
                 if text == "региональные":
+                    self.assertEqual(event["buttons"][-1]["checked"], ["Региональные ограничения"])
                     profile["regional_restriction"] = False
                 elif text == "охлаждения":
                     profile["billing"]["services"]["service"].clear()
@@ -757,6 +773,43 @@ class ChatTests(unittest.TestCase):
                     profile["billing"]["services"]["service"] = [{"id": 1244}, {"id": 2027}]
                 elif text == "ограничивает":
                     profile["billing"]["services"]["service"].pop()
+
+    def test_operator_receives_the_diagnosis_and_original_question(self):
+        self.route = ("motif", 1, "self")
+        self.profile = httpx.Response(200, json={"billing": {"balance": [{"sum": "30"}],
+            "services": {"service": [{"id": 1244}]}}, "regional_restriction": False})
+        question = "Почему не работает интернет?"
+        diagnosed = self.ask(question)
+        button = diagnosed["buttons"][-1]
+        self.assertEqual(button["kind"], "handoff")
+        self.assertEqual(button["summary"], "По данным профиля ограничений не найдено.")
+        self.assertEqual(button["checked"], ["Региональные ограничения", "Период охлаждения SIM",
+            "Остаток интернет-пакетов", "Баланс", "Услуга «Мобильный интернет»", "Услуга «Доступный интернет»"])
+        history = [{"role": "user", "content": question}, {"role": "assistant", "content": diagnosed["text"],
+            "dialogue_state": diagnosed["dialogue_state"], "diagnosis_ref": diagnosed["diagnosis_ref"]}]
+        self.calls.clear()
+        for followup, extra in [("Позови оператора", ""),
+                                ("Проверил APN, не помогло", " Абонент сообщает, что проблема сохраняется.")]:
+            with self.subTest(followup=followup):
+                event = self.read_events(followup, history=history)[-1]
+                self.assertEqual(event["type"], "handoff")
+                self.assertEqual(event["text"], button["text"])
+                body = {key: event[key] for key in ("question", "checked", "summary", "intent")}
+                body["intent"] = str(body["intent"])
+                self.assertEqual(body, {"question": question, "checked": button["checked"],
+                    "summary": button["summary"] + extra, "intent": "1"})
+                with patch.object(self, "respond", return_value=httpx.Response(200, json={"ticket_id": "HD-1"})) as stand:
+                    response = self.app.post("/chat/handoff", json=body, headers={"Authorization": "Bearer subscriber-token"})
+                self.assertEqual(response.json(), {"ticket_id": "HD-1"})
+                forwarded = stand.call_args.args[0]
+                self.assertEqual(forwarded.url.path, "/handoff")
+                self.assertEqual(json.loads(forwarded.content), body)
+        self.assertEqual(self.calls, [])
+
+        self.route = ("unclear", 0, "handoff")
+        history[-1]["diagnosis_ref"] = "A" + diagnosed["diagnosis_ref"][1:]
+        event = self.read_events("Позови оператора", history=history)[-1]
+        self.assertEqual((event["question"], event["checked"], event["intent"]), ("Позови оператора", [], 0))
 
     def test_invalid_input_rejected_before_classification(self):
         turn = {"role": "user", "content": "Баланс"}

@@ -19,6 +19,7 @@ class UserTurn(Turn):
 class AssistantTurn(Turn):
     role: Literal["assistant"]
     dialogue_state: DialogueState | None = None
+    diagnosis_ref: str | None = Field(default=None, max_length=14000, pattern=r"^[A-Za-z0-9_=-]+\.[0-9a-f]{64}$")
 
 
 class ChatIn(BaseModel):

@@ -181,7 +181,7 @@ def _plan(event):
             if event.get("collapsible_sources") and event.get("rows"):
                 plan["раздел_справки"] = _public_hint(event["rows"][0]["label"])[:140]
     follow_up = event.get("follow_up") or (pending if fact else None)
-    if follow_up:
+    if follow_up and (kind != "card" or intent != 4):
         fields.append("follow_up")
         plan["следующий_шаг"] = _public_hint(follow_up)
     plan["поля"] = fields
@@ -304,6 +304,9 @@ async def _generate_reply(provider: ModelProvider, client: httpx.AsyncClient, ev
 
 async def render_reply(client: httpx.AsyncClient, event: dict, context: dict) -> dict:
     """Формулирует ответ по плану сервера и обезличенному диалогу из model_context."""
+    if event["type"] == "handoff" and event.get("checked") and event.get("text"):
+        # Итог проверок формируют правила диагностики.
+        return event
     if event["type"] not in ("message", "card", "error", "handoff"):
         return event
     started = monotonic()

@@ -25,7 +25,7 @@ def choose_topic(first: int, second: int) -> TurnPlan:
     question = choice_question(first, second)
     state = {"active_intent": first, "alternative_intent": second, "pending_question": question}
     buttons = [{"kind": "reply", "label": TOPIC_NAMES[intent]} for intent in (first, second)]
-    return TurnPlan(Classification(topic="motif", intent_id=0, decision="clarify"),
+    return TurnPlan(Classification.motif(0, "clarify"),
                     reply={**message(question, buttons), "dialogue_state": state})
 
 
@@ -61,7 +61,7 @@ def resolve_turn(route: Classification, state: dict | None) -> TurnPlan:
     if act == "accept_offer":
         offer = READ_OFFERS.get(state["active_intent"]) if state else None
         if offer and offer[1] == state.get("offered_step"):
-            result = Classification(topic="motif", intent_id=offer[2], decision="self")
+            result = Classification.motif(offer[2])
             if offer[1] == "charge_terms":
                 return TurnPlan(result, reply={
                     **message("Чтобы абонплата списалась, к дате списания на балансе должно хватать денег на тариф. "
@@ -79,14 +79,14 @@ def resolve_turn(route: Classification, state: dict | None) -> TurnPlan:
     if act == "unanswered" and state and (route.decision != "handoff" or route.dialogue_act == "accept_offer"):
         if state.get("alternative_intent"):
             return choose_topic(state["active_intent"], state["alternative_intent"])
-        return TurnPlan(Classification(topic="motif", intent_id=state["active_intent"], decision="clarify"), state)
+        return TurnPlan(Classification.motif(state["active_intent"], "clarify"), state)
     if not state or state.get("alternative_intent") or act in ("correction", "new_request"):
         return TurnPlan(route, reference_turn=route.reference_turn)
     # Продолжение справочного ответа может уточнять лишь один его аспект. Указание
     # модели, что это followup, ещё не является сообщением абонента о новой неисправности.
     if (act == "followup" and route.topic == "motif" and route.decision != "handoff"
             and state["active_intent"] in KB_TOPICS and route.intent_id != state["active_intent"]):
-        return TurnPlan(Classification(topic="motif", intent_id=state["active_intent"], decision="self"),
+        return TurnPlan(Classification.motif(state["active_intent"]),
                         state, reference_turn=route.reference_turn or 1)
     return TurnPlan(route, state if route.intent_id == state["active_intent"] else None,
                     reference_turn=route.reference_turn)
