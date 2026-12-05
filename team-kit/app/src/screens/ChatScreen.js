@@ -25,7 +25,7 @@ function assistantReply(event) {
       return { ...reply, text, buttons, classification };
     case 'card':
       return { ...reply, buttons, card: {
-        text, title: event.title, rows: event.rows || [],
+        text, title: event.title, rows: event.rows || [], sources: event.sources,
         followUp: event.follow_up, collapsibleSources: event.collapsible_sources,
       } };
     case 'error':

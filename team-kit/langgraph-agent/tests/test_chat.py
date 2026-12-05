@@ -6,6 +6,7 @@ import httpx
 
 from cache import StandCache
 from main import app
+from providers import Final, Initial
 from settings import Settings
 
 
@@ -48,8 +49,14 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.headers["Authorization"], "Bearer deepseek-key")
             body = json.loads(request.content)
             self.assertNotIn("subscriber-token", str(body))
+            self.assertEqual(body["response_format"], {"type": "json_object"})
             self.prompts.append(body["messages"][0]["content"])
             payload = json.loads(body["messages"][-1]["content"])
+            schema = Final if "knowledge" in payload else Initial
+            contract = self.prompts[-1].split("JSON Schema:\n", 1)[1]
+            schema_json, _, example = contract.splitlines()[:3]
+            self.assertEqual(json.loads(schema_json), schema.model_json_schema())
+            schema.model_validate_json(example)
             self.decisions.append(payload)
             reply = self.final if "knowledge" in payload else self.initial
             if "knowledge" in payload and self.final_replies:
@@ -128,7 +135,31 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         events = await self.chat()
         self.assertEqual(self.calls[2:4], [("GET", "/profile"), ("GET", "/kb/search")])
         self.assertIsNone(self.decisions[-1]["profile"])
-        self.assertTrue(events[-1]["collapsible_sources"])
+        self.assertEqual(events[-1]["rows"], [])
+        self.assertEqual(events[-1]["sources"][0]["label"], "Проверка баланса 0")
+
+    async def test_answer_card_keeps_profile_rows_sources_and_follow_up_separate(self):
+        question = "Скорость низкая во всех приложениях или только в некоторых?"
+        self.final = {"action": "answer", "text": "Посмотрел данные профиля.", "fact_ids": ["balance"],
+                      "source_ids": ["source_1"], "follow_up": question}
+        events = await self.chat("Интернет медленно работает")
+        self.assertEqual([event["type"] for event in events if event["type"] != "status"], ["card"])
+        self.assertEqual(events[-1]["rows"], [{"label": "Баланс", "value": "75,25 ₽"}])
+        self.assertEqual(events[-1]["sources"][0]["label"], "Проверка баланса 0")
+        self.assertEqual(events[-1]["follow_up"], question)
+        self.assertEqual(self.calls.count(("POST", "/chat/completions")), 2)
+
+        await self.chat("Только в YouTube", history=[
+            {"role": "assistant", "content": "Строка профиля. " * 120 + "\n" + question},
+        ])
+        previous = self.decisions[-1]["dialogue"]["history"][-1]["content"]
+        self.assertTrue(previous.endswith(question))
+        self.assertLessEqual(len(previous), 1000)
+
+    async def test_follow_up_requiring_sensitive_data_is_omitted(self):
+        self.final["follow_up"] = "Пришлите SMS-код?"
+        events = await self.chat()
+        self.assertNotIn("follow_up", events[-1])
 
     async def test_model_can_ask_for_missing_detail_without_a_lookup(self):
         self.initial = {"action": "ask", "text": "В какой стране вы будете пользоваться связью?"}

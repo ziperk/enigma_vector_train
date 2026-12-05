@@ -22,29 +22,22 @@ POLICY = (
     "Не спрашивай пароль, телефон, токен или SMS-код."
 )
 INITIAL_PROMPT = """
-Пойми цель абонента по последней реплике и истории. Верни JSON
-{"action":"get_profile","text":"","query":"условия роуминга в Турции"}.
-get_profile — если нужны свежие персональные данные, справка, диагностика или действие.
-Поле query — короткий запрос для базы знаний о правилах или инструкции по теме, без персональных данных.
+Пойми цель абонента по последней реплике и истории.
+get_profile — если нужны данные профиля, справка, диагностика или действие. Выбирай его и при прямой
+просьбе позвать оператора.
 ask — если конкретная недостающая деталь абонента мешает выполнить поиск (например, страна поездки).
 reply — только для приветствия, завершения разговора или обращения вне услуг связи.
-Для ask и reply верни {"action":"ask","text":"В какой стране вы будете пользоваться связью?"}
-или то же с action=reply, query оставь пустым. Для прямой просьбы позвать оператора выбирай get_profile.
 """
 FINAL_PROMPT = """
-Ты получил сведения профиля и фрагменты базы знаний. Верни ровно один JSON-объект.
-Пример: {"action":"answer","text":"Баланс указан в карточке.","fact_ids":["balance"]}.
-Поле action обязательно, остальные поля передавай только если они нужны.
-answer: fact_ids и source_ids — массивы строк с ключами из входных данных, до 8 фактов и 5 источников.
-Достаточно одного из этих полей. Даты и суммы покажет сервер. Для инструкций опирайся на статьи.
-list_connected_services: покажи весь список подключённых услуг по профилю. Передай только action.
+answer: укажи хотя бы один подтверждающий факт из профиля или фрагмент базы знаний.
+Выбирай только факты и фрагменты, которые помогают ответить на вопрос. Для инструкций опирайся на статьи.
+Даты и суммы покажет сервер. Добавляй уточнение только если ответ абонента меняет следующий шаг.
+list_connected_services: покажи весь список подключённых услуг по профилю.
 search_knowledge: если knowledge_from_cache=true и для вопроса не хватает сведений именно из справки,
-запроси новый поиск по базе знаний. Передай только action. Для отсутствующих личных данных
-или деталей от абонента используй ask.
-ask: передай один уточняющий вопрос в поле text, если данных не хватает.
-offer_operator: передай краткую причину в поле text при просьбе позвать оператора или нерешённой проблеме.
-offer_service: передай service_id целым числом и operation со значением activate или deactivate.
-Выбирай услугу по просьбе абонента из списка с разрешённой операцией.
+запроси новый поиск по базе знаний. Для отсутствующих личных данных или деталей от абонента используй ask.
+ask: задай один уточняющий вопрос, если данных не хватает.
+offer_operator: предложи оператора по просьбе абонента или при нерешённой проблеме и кратко объясни причину.
+offer_service: выбери услугу по просьбе абонента из списка с разрешённой операцией.
 offer_topup: покажи форму, когда абонент хочет внести новый платёж.
 Проверка уже внесённого платежа сама по себе не означает просьбу пополнить счёт. Если точного платежа
 в данных нет, не заявляй, что он не прошёл. Вызовы услуг и переводы выполняются только по кнопкам приложения.
@@ -54,24 +47,40 @@ offer_topup: покажи форму, когда абонент хочет вн�
 class Decision(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
-    text: str = Field(default="", max_length=1400)
+    text: str = Field(default="", max_length=1400, description="Текст ответа, вопрос или причина предложения оператора.")
 
 
 class Initial(Decision):
     action: Literal["get_profile", "ask", "reply"]
-    query: str = Field(default="", max_length=300)
+    query: str = Field(default="", max_length=300,
+                       description="Для get_profile: короткий поисковый запрос без персональных данных.")
 
 
 class Final(Decision):
     action: Literal["answer", "list_connected_services", "search_knowledge", "ask",
                     "offer_operator", "offer_service", "offer_topup"]
-    fact_ids: list[str] = Field(default_factory=list, max_length=8)
-    source_ids: list[str] = Field(default_factory=list, max_length=5)
-    service_id: int | None = None
-    operation: Literal["activate", "deactivate"] | None = None
+    fact_ids: list[str] = Field(default_factory=list, max_length=8,
+                                description="Для answer: ключи нужных фактов из profile.facts.")
+    source_ids: list[str] = Field(default_factory=list, max_length=5,
+                                  description="Для answer: ключи подходящих фрагментов из knowledge.")
+    follow_up: str | None = Field(default=None, max_length=350,
+                                  description="Для answer: один короткий уточняющий вопрос, если он необходим.")
+    service_id: int | None = Field(default=None,
+                                   description="Для offer_service: идентификатор услуги из profile.available_services.")
+    operation: Literal["activate", "deactivate"] | None = Field(
+        default=None, description="Для offer_service: операция из списка разрешённых для выбранной услуги.",
+    )
 
 
 DecisionType = TypeVar("DecisionType", Initial, Final)
+RESPONSE_EXAMPLES = {
+    Initial: Initial(action="get_profile", query="условия роуминга в Турции"),
+    Final: Final(action="answer", text="Баланс указан в карточке.", fact_ids=["balance"]),
+}
+RESPONSE_SCHEMAS = {
+    schema: json.dumps(schema.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
+    for schema in RESPONSE_EXAMPLES
+}
 
 
 @dataclass(frozen=True)
@@ -138,6 +147,11 @@ async def decide(client: httpx.AsyncClient, settings: Settings, context: dict,
     if not settings.deepseek_url or not settings.deepseek_model:
         return None
     prompt = INITIAL_PROMPT if schema is Initial else FINAL_PROMPT
+    instructions = (
+        "Верни ровно один JSON-объект по схеме ниже. Включай поля, нужные для выбранного действия.\n"
+        f"JSON Schema:\n{RESPONSE_SCHEMAS[schema]}\n"
+        f"Пример ответа:\n{RESPONSE_EXAMPLES[schema].model_dump_json(exclude_defaults=True)}"
+    )
     body = {
         "model": settings.deepseek_model,
         "thinking": {"type": "disabled"},
@@ -145,7 +159,7 @@ async def decide(client: httpx.AsyncClient, settings: Settings, context: dict,
         "temperature": 0,
         "max_tokens": 550,
         "messages": [
-            {"role": "system", "content": POLICY + "\n" + prompt},
+            {"role": "system", "content": "\n".join((POLICY, prompt, instructions))},
             {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
         ],
     }

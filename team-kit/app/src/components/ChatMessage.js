@@ -74,6 +74,17 @@ export default function ChatMessage({ message: m, busy, usedActions, copied, onB
             ) : (
               <>{m.card.title && <div className="kv-title">{m.card.title}</div>}{renderRows(visibleRows)}</>
             )}
+            {m.card.sources?.length > 0 && (
+              <details className="answer-sources">
+                <summary>Источники ответа</summary>
+                {m.card.sources.map((source, i) => (
+                  <article key={i}>
+                    <strong>{source.label}</strong>
+                    {formatText(source.value)}
+                  </article>
+                ))}
+              </details>
+            )}
             {operatorOnly && <p>Все услуги из списка отключает оператор.</p>}
             {!m.card.collapsibleSources && !operatorOnly && m.card.followUp && <p className="kv-follow-up">{m.card.followUp}</p>}
           </div>

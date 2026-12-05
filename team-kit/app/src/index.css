@@ -264,6 +264,10 @@ button { font-family: inherit; }
 .msg-action-btn:disabled { opacity: .5; cursor: default; }
 .kv-card { min-width: 220px; }
 .kv-follow-up { margin: 10px 0 0; line-height: 1.45; }
+.answer-sources { margin-top: 8px; border-top: 1px solid rgba(255,255,255,.07); }
+.answer-sources summary { cursor: pointer; padding: 8px 0; font-weight: 600; }
+.answer-sources article { padding: 8px 0; border-top: 1px solid rgba(255,255,255,.07); overflow-wrap: anywhere; }
+.answer-sources article p { margin: 4px 0 0; }
 .kv-title { font-weight: 700; font-size: 15px; margin-bottom: 8px; }
 .kv-row { display: flex; justify-content: space-between; gap: 16px; padding: 6px 0; border-top: 1px solid rgba(255,255,255,.07); }
 .kv-row span { color: var(--muted); }

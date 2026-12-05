@@ -72,6 +72,30 @@ test('a card follow-up appears after the facts and stays in the conversation', a
   expect(runAgent.mock.calls[1][0].history.at(-1).content).toBe(`Ваш тариф\nАбонплата: 313,00 ₽\n${followUp}`);
 });
 
+test('a mixed card keeps sources collapsed and sends only the answer, facts and follow-up in history', async () => {
+  const followUp = 'Скорость низкая во всех приложениях или только в некоторых?';
+  const source = { label: 'Настройка доступа', value: 'Содержимое статьи из базы знаний' };
+  runAgent.mockReturnValueOnce([{
+    type: 'card', title: 'Данные по вашему запросу', text: 'Посмотрел данные профиля.',
+    rows: [{ label: 'Остаток пакета', value: '28,4 ГБ' }], sources: [source],
+    follow_up: followUp, buttons: [{ kind: 'reply', label: 'Только в YouTube' }],
+  }]);
+  await click(question);
+  const card = document.querySelector('.kv-card');
+  const details = card.querySelector('.answer-sources');
+  expect(details.open).toBe(false);
+  expect(card.querySelector('.kv-row').textContent).toContain('28,4 ГБ');
+  expect(details.textContent).toContain(source.value);
+  expect(details.nextElementSibling.textContent).toBe(followUp);
+  expect(JSON.parse(sessionStorage.getItem('motiv_chat_history')).messages.at(-1).card.sources).toEqual([source]);
+  runAgent.mockReturnValueOnce([]);
+  await click('Только в YouTube');
+  const history = runAgent.mock.calls[1][0].history.at(-1).content;
+  expect(history).toContain('Остаток пакета: 28,4 ГБ');
+  expect(history.endsWith(followUp)).toBe(true);
+  expect(history).not.toContain(source.value);
+});
+
 test('operator-only services and the handoff button start in a collapsed section', async () => {
   runAgent.mockReturnValueOnce([{
     type: 'card', title: 'Отключение услуг',

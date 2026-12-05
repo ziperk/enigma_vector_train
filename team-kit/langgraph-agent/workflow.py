@@ -118,21 +118,24 @@ async def lookup_knowledge(state: Turn, runtime: Runtime[Dependencies]) -> dict:
     return {"sources": sources, "knowledge_cached": cached}
 
 
-def grounded_answer(result: Final, profile: Profile, sources: dict, text: str) -> dict:
+def grounded_answer(result: Final, profile: Profile, sources: dict, text: str, follow_up: str) -> dict:
     if (not result.fact_ids and not result.source_ids or
             any(key not in profile.facts for key in result.fact_ids) or
             any(key not in sources for key in result.source_ids)):
         return message(ASK_AGAIN)
     facts = [profile.facts[key] for key in dict.fromkeys(result.fact_ids)]
     excerpts = [sources[key] for key in dict.fromkeys(result.source_ids)]
-    rows = facts + excerpts
-    evidence_numbers = {value.replace(",", ".") for row in rows
+    evidence_numbers = {value.replace(",", ".") for row in facts + excerpts
                         for value in NUMBER.findall(f"{row['label']} {row['value']}")}
     if any(value.replace(",", ".") not in evidence_numbers for value in NUMBER.findall(text)):
         text = ""
     title = "Данные по вашему запросу" if facts else "Справка МОТИВ"
-    return {"type": "card", "title": title, "text": text, "rows": rows,
-            "collapsible_sources": bool(excerpts and not facts)}
+    event = {"type": "card", "title": title, "text": text, "rows": facts}
+    if excerpts:
+        event["sources"] = excerpts
+    if follow_up.endswith("?") and follow_up.count("?") == 1 and follow_up not in text:
+        event["follow_up"] = follow_up
+    return event
 
 
 def connected_services(profile: Profile | None) -> dict:
@@ -150,7 +153,8 @@ def build_event(result: Final, state: Turn, token: str) -> dict:
     profile = state["profile"] or Profile()
     text = reply_text(result.text, token)
     if result.action == "answer":
-        return grounded_answer(result, profile, state["sources"] or {}, text)
+        follow_up = reply_text(result.follow_up or "", token)
+        return grounded_answer(result, profile, state["sources"] or {}, text, follow_up)
     if result.action == "ask":
         return message(text or ASK_AGAIN)
     if result.action == "offer_operator":
@@ -221,11 +225,19 @@ builder.add_conditional_edges("finish", has_reply, {True: END, False: "lookup_kn
 graph = builder.compile()
 
 
+def history_text(turn: dict, token: str) -> str:
+    if turn["role"] != "assistant":
+        return plain_text(turn["content"], 1000, token)
+    content = plain_text(turn["content"], 8000, token)
+    # Уточнение идёт в конце карточки, оно нужно для следующего хода.
+    return content if len(content) <= 1000 else f"{content[:650]}\n…\n{content[-347:]}"
+
+
 async def run(message_text: str, history: list[dict], deps: Dependencies) -> AsyncIterator[dict]:
     dialogue = {
         "message": redact(message_text, deps.token),
         "history": [{"role": turn["role"], "content": content}
-                    for turn in history[-16:] if (content := plain_text(turn["content"], 1000, deps.token))],
+                    for turn in history[-16:] if (content := history_text(turn, deps.token))],
     }
     events = graph.astream({"dialogue": dialogue}, context=deps, stream_mode=["custom", "updates"])
     async with aclosing(events):
