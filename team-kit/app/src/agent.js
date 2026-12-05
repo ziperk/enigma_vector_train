@@ -67,9 +67,9 @@ export async function proactiveHint({ profile, token }) {
 }
 
 // --- удалённый агент: SSE или JSON ---
-async function* remoteAgent({ message, history, token }) {
+async function* remoteAgent({ message, history, token, signal }) {
   const r = await fetch(AGENT_URL, {
-    method: 'POST',
+    method: 'POST', signal,
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json', Authorization: `Bearer ${token}` },
     body: JSON.stringify({ message, history }),
   });

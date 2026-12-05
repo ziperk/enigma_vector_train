@@ -87,10 +87,19 @@ Macro-F1 — среднее F1 по классам 0–15 с равным вес
 Чтобы заново разметить `messages.csv` классификатором чата, заполните настройки модели в `team-kit/.env` и выполните из корня репозитория:
 
 ```bash
-docker compose -f team-kit/docker-compose.yml run --rm --no-deps --build \
-  -v "$PWD:/workspace" -w /workspace -e PYTHONPATH=/srv \
+docker compose --env-file team-kit/.env -f team-kit/docker-compose.yml run --rm --no-deps --build \
+  -v "$PWD:/workspace" -w /workspace \
   agent python -m evals.run_classifier /workspace/predictions.csv
 ```
+
+Тот же прогон доступен на хосте. В окружении Python 3.11 или новее установите зависимости агента и запустите модуль из корня проекта.
+
+```bash
+python3 -m pip install -r team-kit/agent-example/requirements.txt
+python3 -m evals.run_classifier predictions.csv
+```
+
+Пакетный прогон оценивает основной классификатор. Если попытки получить метки исчерпаны, он завершает работу с ошибкой. Резервную модель проверяют отдельно в тестах чата.
 
 Команда сохраняет прогнозы в новый CSV и сравнивает контрольные ID с `control_labels.csv`. В отчёте видны доля совпадений по обеим меткам, точность каждой метки и различия по ID. Добавьте `--control-only`, чтобы отправить модели только 50 контрольных реплик. Для повторного запуска укажите новое имя файла.
 

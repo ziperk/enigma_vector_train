@@ -9,6 +9,7 @@ export const STAND_URL = (RAW_URL === undefined ? 'http://localhost:8080' : RAW_
 const CLIENT_ID = process.env.REACT_APP_CLIENT_ID || 'demo';
 const CLIENT_SECRET = process.env.REACT_APP_CLIENT_SECRET || 'demo';
 const KEY = 'motiv_stand_session';
+const CHAT_KEY = 'motiv_chat_history';
 
 // Ошибка стенда: { status, code, message } — тексты можно показывать абоненту.
 export class StandError extends Error {
@@ -21,6 +22,7 @@ export class StandError extends Error {
 }
 
 let session = load();
+let sessionController = new AbortController();
 
 function load() {
   try {
@@ -52,10 +54,36 @@ function msisdnFromJwt(t) {
 
 export const getSession = () => session;
 export const getToken = () => (session ? session.access_token : null);
+export const getSessionSignal = () => sessionController.signal;
 
-async function tokenRequest(params) {
+function checkSession(signal) {
+  if (signal?.aborted) throw new DOMException('Сессия завершена', 'AbortError');
+}
+
+export function loadChat() {
+  if (!session?.msisdn) return null;
+  try {
+    const chat = JSON.parse(window.sessionStorage.getItem(CHAT_KEY));
+    if (chat?.subscriber !== session.msisdn || !Array.isArray(chat.messages)) return null;
+    return { messages: chat.messages, persona: chat.persona === 'operator' ? 'operator' : 'assistant' };
+  } catch {
+    return null;
+  }
+}
+
+export function saveChat(messages, persona) {
+  if (!session?.msisdn) return;
+  try {
+    if (messages.length === 0) window.sessionStorage.removeItem(CHAT_KEY);
+    else window.sessionStorage.setItem(CHAT_KEY, JSON.stringify({
+      subscriber: session.msisdn, messages, persona,
+    }));
+  } catch { /* хранилище недоступно — история остаётся в памяти */ }
+}
+
+async function tokenRequest(params, signal) {
   const r = await fetch(`${STAND_URL}/oauth/token`, {
-    method: 'POST',
+    method: 'POST', signal,
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
       Authorization: 'Basic ' + btoa(`${CLIENT_ID}:${CLIENT_SECRET}`),
@@ -63,38 +91,54 @@ async function tokenRequest(params) {
     body: new URLSearchParams(params).toString(),
   });
   const body = await r.json().catch(() => ({}));
+  checkSession(signal);
   if (!r.ok) throw new StandError(r.status, body);
   return body;
 }
 
+function replaceSession(next) {
+  sessionController.abort();
+  sessionController = new AbortController();
+  save(next);
+}
+
 export async function login(msisdn, password) {
   const t = await tokenRequest({ grant_type: 'password', username: msisdn, password });
-  save({ access_token: t.access_token, refresh_token: t.refresh_token, msisdn: msisdnFromJwt(t.access_token) });
+  replaceSession({
+    access_token: t.access_token,
+    refresh_token: t.refresh_token,
+    msisdn: msisdnFromJwt(t.access_token) ?? msisdn,
+  });
   return session;
 }
 
 export function logout() {
-  save(null);
+  try { window.sessionStorage.removeItem(CHAT_KEY); } catch { /* хранилище недоступно */ }
+  replaceSession(null);
   if (new URLSearchParams(window.location.search).get('token')) window.location.search = '';
 }
 
-async function refresh() {
+async function refresh(signal) {
   if (!session || !session.refresh_token) throw new StandError(401, { message: 'Сессия истекла, войдите заново' });
-  const t = await tokenRequest({ grant_type: 'refresh_token', refresh_token: session.refresh_token });
+  const t = await tokenRequest({ grant_type: 'refresh_token', refresh_token: session.refresh_token }, signal);
+  checkSession(signal);
   save({ ...session, access_token: t.access_token, refresh_token: t.refresh_token });
 }
 
 async function call(path, { method = 'GET', body, query } = {}, retried = false) {
   if (!session) throw new StandError(401, { message: 'Нужно войти' });
+  const signal = getSessionSignal();
   const qs = query ? '?' + new URLSearchParams(query).toString() : '';
   const r = await fetch(`${STAND_URL}${path}${qs}`, {
-    method,
+    method, signal,
     headers: { Authorization: `Bearer ${session.access_token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await r.json().catch(() => ({}));
+  checkSession(signal);
   if (r.status === 401 && data.code === 10121 && !retried) {
-    await refresh();
+    await refresh(signal);
+    checkSession(signal);
     return call(path, { method, body, query }, true);
   }
   if (!r.ok) throw new StandError(r.status, data);

@@ -1,6 +1,4 @@
-"""Чат МОТИВ. Для Jev задайте LLM_BASE_URL=https://api.typesafe.ai/v1,
-LLM_MODEL=jev-latest и LLM_API_KEY в team-kit/.env при запуске Compose.
-"""
+"""HTTP API чата МОТИВ."""
 import json
 from typing import Literal
 
@@ -9,20 +7,20 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from scenarios import handle
+from support_agent.chat import handle
 
 app = FastAPI(title="Агент поддержки МОТИВ")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
 class Turn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     role: Literal["user", "assistant"]
-    content: str = Field(max_length=8000)
+    content: str = Field(min_length=1, max_length=8000)
 
 
 class ChatIn(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     message: str = Field(min_length=1, max_length=4000)
     history: list[Turn] = Field(default_factory=list, max_length=200)
 
