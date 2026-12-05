@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from jev import classify
+from jev import SENSITIVE_TEXT, classify
 
 JEV_BASE_URL = os.getenv("JEV_BASE_URL", "").rstrip("/")
 JEV_API_KEY = os.getenv("JEV_API_KEY", "")
@@ -57,6 +57,20 @@ async def handle_jev(msg: ChatIn):
         reply = "Я помогаю с мобильной связью и услугами МОТИВ. Есть вопрос по этим темам?"
     elif classification["topic"] == "unclear" or classification["decision"] == "clarify":
         reply = "Уточните, пожалуйста, с каким вопросом по услугам МОТИВ помочь?"
+    elif classification["intent_id"] == 6 and classification["decision"] == "handoff":
+        yield {
+            "type": "handoff",
+            "question": SENSITIVE_TEXT.sub("[скрыто]", msg.message),
+            "summary": "Обращение о блокировке или отказе от номера. Уточните причину и обсудите условия обслуживания.",
+        }
+        return
+    elif classification["intent_id"] == 6 and classification["decision"] == "self":
+        reply = (
+            "При потере или краже телефона временно заблокируйте номер через "
+            "[личный кабинет МОТИВ](https://info.motivtelecom.ru/). "
+            "Если телефон нашёлся, запросите снятие временной блокировки "
+            "через официальный канал МОТИВ и подтвердите, что номер принадлежит вам."
+        )
     elif classification["decision"] == "handoff":
         reply = "Для решения этого вопроса нужна помощь оператора."
     else:

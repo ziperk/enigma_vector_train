@@ -1,7 +1,7 @@
 id,intent_id,decision
 m004,3,self
 m008,5,self
-m009,6,handoff
+m009,6,self
 m011,5,self
 m014,1,self
 m017,4,self
@@ -34,7 +34,7 @@ m096,12,self
 m100,2,self
 m101,14,self
 m103,0,clarify
-m104,6,handoff
+m104,6,self
 m105,1,self
 m108,12,self
 m112,7,self
@@ -45,7 +45,7 @@ m121,15,self
 m127,5,self
 m129,13,self
 m135,0,handoff
-m137,0,handoff
+m137,14,self
 m144,7,self
 m147,0,clarify
-m148,6,self
+m148,6,handoff
