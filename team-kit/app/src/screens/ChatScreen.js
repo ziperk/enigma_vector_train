@@ -160,7 +160,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
         } else if (ev.type === 'card') {
           closeSteps();
           answered = true;
-          push({ role: 'assistant', card: { title: ev.title, rows: ev.rows || [] }, buttons: ev.buttons, dialogue_state: ev.dialogue_state });
+          push({ role: 'assistant', card: { followUp: ev.follow_up, title: ev.title, rows: ev.rows || [] }, buttons: ev.buttons, dialogue_state: ev.dialogue_state });
         } else if (ev.type === 'handoff') {
           closeSteps();
           awaitingHandoff = true;
@@ -216,29 +216,10 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     }
   };
 
-  const onServiceConfirm = async (queryId, code) => {
-    const key = actionKey(sheet);
-    if (sessionSignal.aborted || !reserveAction(key)) return null;
-    try {
-      return await confirmService(queryId, code);
-    } catch (error) {
-      if (sessionSignal.aborted) return null;
-      if ([10200, 10201, 10202, 10203, 10210, 10211, 10212, 10213].includes(error.code)) {
-        actionsRef.current.delete(key);
-        const next = [...actionsRef.current];
-        setChat((prev) => ({ ...prev, usedActions: next }));
-        throw error;
-      }
-      setSheet(null);
-      push({ role: 'assistant', error: true, text: 'Стенд не подтвердил результат. Проверьте состояние услуги в профиле.' });
-      onProfileChanged?.();
-      return null;
-    }
-  };
-
-  const onServiceDone = (r) => {
+  const onServiceDone = (r, reason) => {
     setSheet(null);
-    push({ role: 'assistant', system: true, text: `✅ ${r.message}` });
+    push({ role: 'assistant', system: true,
+      text: `✅ ${r.message}${reason ? `\nПричина отключения — ${reason}.` : ''}` });
     onProfileChanged?.();
   };
 
@@ -307,6 +288,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
                     {m.card.rows.map((r, i) => (
                       <div key={i} className="kv-row"><span>{r.label}</span><b>{r.value}</b></div>
                     ))}
+                    {m.card.followUp && <p className="kv-follow-up">{m.card.followUp}</p>}
                   </div>
                 ) : formatText(m.text)}
                 {m.classification && (

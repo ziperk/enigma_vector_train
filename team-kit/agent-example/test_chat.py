@@ -427,8 +427,7 @@ class ChatTests(unittest.TestCase):
                     ],
                 })
                 self.assertIn("А в Турции?", self.kb_query)
-                self.assertIn("Египет", self.kb_query)
-                for excluded in ("9000000002", "456789", "subscriber-token", "Для какой страны?", "баланс"):
+                for excluded in ("Египет", "9000000002", "456789", "subscriber-token", "Для какой страны?", "баланс"):
                     self.assertNotIn(excluded, self.kb_query)
 
     def test_both_providers_get_twenty_previous_customer_messages_and_their_replies(self):

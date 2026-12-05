@@ -40,7 +40,17 @@ def charge_date(profile: dict) -> str | None:
     return str(date) if date else None
 
 
-def charge_card(profile: dict, question: str) -> dict:
+def charge_card(profile: dict, question: str, *, last: bool = False) -> dict:
+    if last:
+        tariff = profile["billing"].get("tariff") or {}
+        date = (tariff.get("tariffPlan") or {}).get("lastChargeDate")
+        if not isinstance(date, str) or not date.strip():
+            return message("В профиле нет даты последнего списания по тарифу.", [
+                operator(question, 12, "Дата последнего списания отсутствует.", ["Тариф"], offer=True)
+            ])
+        return {"type": "card", "title": "Абонплата", "rows": [
+            {"label": "Последнее списание", "value": date},
+        ]}
     date = charge_date(profile)
     if not date:
         return message("В профиле нет даты следующего списания.", [
