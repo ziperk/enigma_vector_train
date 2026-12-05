@@ -164,8 +164,8 @@ async function run() {
           if (result.hasSources) record.sources = result.rows.map(row => row.label);
           else if (expectation !== 'charges') record.rows = result.rows;
           await report.writeFile(JSON.stringify(record) + '\n');
-          console.log(JSON.stringify({ round, scenario, turn, elapsedMs: result.elapsedMs, helpedWithin6s }));
-          if (!helpedWithin6s) process.exitCode = 1;
+          console.log(JSON.stringify({ round, scenario, turn, elapsedMs: result.elapsedMs, helped, helpedWithin6s }));
+          if (!helped) process.exitCode = 1;
           if (attemptedWrite || result.operator) break;
           previous = result;
         }

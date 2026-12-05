@@ -10,11 +10,6 @@ import TopUpSheet from '../components/TopUpSheet';
 
 const SUGGESTED = ['Не работает интернет', 'Почему списались деньги?', 'Сколько у меня осталось ГБ?'];
 const MAX_MESSAGE_LENGTH = 4000;
-const configuredSeconds = Number(process.env.REACT_APP_CHAT_TIMEOUT_SECONDS);
-const timeoutSeconds = Number.isFinite(configuredSeconds) && configuredSeconds > 0
-  ? Math.min(6, Math.max(1, configuredSeconds)) : 6;
-// Из общего лимита оставляем 100 мс на отрисовку последнего события.
-const CHAT_WAIT_MS = timeoutSeconds * 1000 - 100;
 const HANDOFF_UNCONFIRMED = 'Подтверждение от оператора пока не получено. Обращение могло быть зарегистрировано.';
 const now = () => new Date().toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
 let seq = 0;
@@ -43,27 +38,6 @@ const actionKey = (button) => {
   if (button.kind === 'service') return `service:${Number(button.service_id)}`;
   return null;
 };
-
-async function withReplyDeadline(sessionSignal, operation) {
-  if (sessionSignal.aborted) return;
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  sessionSignal.addEventListener('abort', abort, { once: true });
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      reject(new DOMException('Ответ задерживается. Попробуйте ещё раз.', 'TimeoutError'));
-      abort();
-    }, CHAT_WAIT_MS);
-  });
-  try {
-    await Promise.race([operation(controller.signal), timeout]);
-  } finally {
-    clearTimeout(timer);
-    sessionSignal.removeEventListener('abort', abort);
-    abort();
-  }
-}
 
 export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProfileChanged }) {
   const [chat, setChat] = useState(() => loadChat() ?? emptyChat());
@@ -133,7 +107,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
 
   const send = useCallback(async (raw) => {
     const entered = (raw !== undefined ? raw : input).trim();
-    if (!entered || entered.length > MAX_MESSAGE_LENGTH || busy) return;
+    if (!entered || entered.length > MAX_MESSAGE_LENGTH || busy || sessionSignal.aborted) return;
     const secrets = chatSecrets();
     const text = Array.from(redactChatText(entered, secrets)).slice(0, MAX_MESSAGE_LENGTH).join('');
     setInput('');
@@ -148,12 +122,11 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     setWaiting(true);
     let stepsId = null;
     let answered = false;
-    let awaitingHandoff = false;
     const closeSteps = () => { if (stepsId) patch(stepsId, (m) => ({ ...m, done: true })); };
-    const receive = async (signal) => {
+    try {
       const history = buildRequestHistory(chatRef.current.messages, secrets);
-      for await (const ev of runAgent({ message: text, history, token: getToken(), signal })) {
-        if (signal.aborted) return;
+      for await (const ev of runAgent({ message: text, history, token: getToken(), signal: sessionSignal })) {
+        if (sessionSignal.aborted) return;
         setWaiting(false);
         if (!ev || !ev.type) continue;
         if (ev.type === 'status') {
@@ -173,12 +146,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
           push({ role: 'assistant', card: { followUp: ev.follow_up, text: ev.text, collapsibleSources: ev.collapsible_sources, title: ev.title, rows: ev.rows || [] }, buttons: ev.buttons, dialogue_state: ev.dialogue_state });
         } else if (ev.type === 'handoff') {
           closeSteps();
-          awaitingHandoff = true;
-          await doHandoff(ev, signal, text);
-          if (!signal.aborted) {
-            awaitingHandoff = false;
-            answered = true;
-          }
+          await doHandoff(ev, sessionSignal, text);
           return;
         } else if (ev.type === 'error') {
           closeSteps();
@@ -186,15 +154,10 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
           push({ role: 'assistant', error: true, agentReply: true, text: ev.text, dialogue_state: ev.dialogue_state });
         }
       }
-      if (!answered && !signal.aborted) throw new Error('Поток завершился без ответа.');
-    };
-    try {
-      await withReplyDeadline(sessionSignal, receive);
+      if (!answered && !sessionSignal.aborted) throw new Error('Поток завершился без ответа.');
     } catch (e) {
-      if (!sessionSignal.aborted && (e.name !== 'TimeoutError' || awaitingHandoff || !answered)) {
-        let detail = e.name === 'TimeoutError' ? e.message : `Агент недоступен: ${e.message}`;
-        if (awaitingHandoff) detail = HANDOFF_UNCONFIRMED;
-        push({ role: 'assistant', error: true, text: detail });
+      if (!sessionSignal.aborted && !answered) {
+        push({ role: 'assistant', error: true, text: `Агент недоступен: ${e.message}` });
       }
     } finally {
       closeSteps();
@@ -219,9 +182,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     else if (b.kind === 'handoff') {
       setBusy(true);
       try {
-        await withReplyDeadline(sessionSignal, (signal) => doHandoff(b, signal));
-      } catch (e) {
-        if (!sessionSignal.aborted) push({ role: 'assistant', error: true, text: HANDOFF_UNCONFIRMED });
+        await doHandoff(b, sessionSignal);
       } finally { setBusy(false); }
     }
   };

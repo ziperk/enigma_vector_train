@@ -84,17 +84,23 @@ async function* remoteAgent({ message, history, token, signal }) {
   const reader = r.body.getReader();
   const decoder = new TextDecoder();
   let buf = '';
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    const parts = buf.split('\n\n');
-    buf = parts.pop();
-    for (const chunk of parts) {
-      const data = chunk.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).join('\n');
-      if (!data || data === '[DONE]') continue;
-      try { yield JSON.parse(data); } catch (e) { /* пропускаем битую строку */ }
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      buf += decoder.decode(value, { stream: true });
+      const parts = buf.split('\n\n');
+      buf = parts.pop();
+      for (const chunk of parts) {
+        const data = chunk.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).join('\n');
+        if (!data || data === '[DONE]') continue;
+        try { yield JSON.parse(data); } catch (e) { /* пропускаем битую строку */ }
+      }
     }
+  } finally {
+    // После handoff потребитель завершает чтение до конца потока.
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 }
 

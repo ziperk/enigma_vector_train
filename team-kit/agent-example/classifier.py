@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import math
 import os
 from collections.abc import Mapping
 from time import monotonic, time
@@ -16,24 +15,8 @@ from support_agent.model_providers import (
 
 
 logger = logging.getLogger("uvicorn.error")
-MAX_CHAT_TIMEOUT = 6.0
-
-
-def _chat_timeout() -> float:
-    try:
-        seconds = float(os.getenv("CHAT_TIMEOUT_SECONDS", "6"))
-    except ValueError:
-        return MAX_CHAT_TIMEOUT
-    if not math.isfinite(seconds) or seconds <= 0:
-        return MAX_CHAT_TIMEOUT
-    return max(1.0, min(seconds, MAX_CHAT_TIMEOUT))
-
-
-CHAT_TIMEOUT = _chat_timeout()
+MODEL_REQUEST_TIMEOUT = 30.0
 FALLBACK_DELAY = 1.5
-# При сокращённом дедлайне оставляем время и классификации, и обработчику.
-HANDLER_RESERVE = CHAT_TIMEOUT * (2.0 / MAX_CHAT_TIMEOUT)
-FLASH_HANDLER_RESERVE = CHAT_TIMEOUT * (1.65 / MAX_CHAT_TIMEOUT)
 DEFAULT_MIN_CONFIDENCE = 0.75
 PROVIDER_ATTEMPTS = 4
 CHAT_RETRY_DELAY = 0.1
@@ -42,7 +25,7 @@ BATCH_CONCURRENCY = 3
 
 
 class ClassificationUnavailable(ValueError):
-    """В пределах бюджета времени получить валидную классификацию не удалось."""
+    """Ни один провайдер не вернул валидную классификацию."""
 
 
 def _min_confidence() -> float:
@@ -77,14 +60,11 @@ def _retryable_status(status: int) -> bool:
 
 
 async def _predict_with_retries(client: httpx.AsyncClient, provider: ModelProvider, context: dict,
-                                deadline: float, min_confidence: float | None,
+                                min_confidence: float | None,
                                 attempts: list[dict] | None, interactive: bool) -> tuple[Classification | None, str, dict | None]:
     reason = "none"
     for attempt in range(1, PROVIDER_ATTEMPTS + 1):
         start = monotonic()
-        if deadline <= start:
-            reason = "budget"
-            break
         usage = {}
         result = None
         retryable = False
@@ -95,11 +75,8 @@ async def _predict_with_retries(client: httpx.AsyncClient, provider: ModelProvid
             result = await asyncio.wait_for(
                 provider.predict(client, context, usage, min_confidence=min_confidence, retry_connect=False,
                                  interactive=interactive),
-                deadline - start,
+                MODEL_REQUEST_TIMEOUT,
             )
-            if monotonic() >= deadline:
-                result = None
-                raise TimeoutError
         except asyncio.CancelledError:
             reason = "cancelled"
             logger.info("classification attempt=%s cancelled=True ms=%.1f attempt_number=%s/%s",
@@ -138,33 +115,20 @@ async def _predict_with_retries(client: httpx.AsyncClient, provider: ModelProvid
                     attempt, PROVIDER_ATTEMPTS)
         if result is not None:
             return result, reason, record
-        delay = CHAT_RETRY_DELAY * 2 ** (attempt - 1)
-        if not retryable or attempt == PROVIDER_ATTEMPTS or monotonic() + delay >= deadline:
+        if not retryable or attempt == PROVIDER_ATTEMPTS:
             break
-        await asyncio.sleep(delay)
+        await asyncio.sleep(CHAT_RETRY_DELAY * 2 ** (attempt - 1))
     return None, reason, None
 
 
-class FlashBudget:
-    """Один таймер на реплику, начиная с первого обращения к DeepSeek."""
-
-    def __init__(self):
-        self.expires_at: float | None = None
-
-    def deadline(self, chat_deadline: float) -> float:
-        if self.expires_at is None:
-            self.expires_at = monotonic() + 4.0
-        return min(self.expires_at, chat_deadline)
-
-
-async def _check_current_focus(client, provider, context, cutoff, attempts):
+async def _check_current_focus(client, provider, context, attempts):
     start = monotonic()
     started_at = time()
     usage = {}
     status = "cancelled"
     try:
         # Эта подсказка конкурирует со старой трактовкой, но не должна задерживать основной ответ.
-        async with asyncio.timeout(min(1.5, max(0, cutoff - start))):
+        async with asyncio.timeout(1.5):
             focus = await provider.current_focus(client, context, usage)
         status = "ok"
         return focus
@@ -183,49 +147,32 @@ async def _check_current_focus(client, provider, context, cutoff, attempts):
     return None
 
 
-async def classify(client: httpx.AsyncClient, context: dict, *, deadline: float | None = None,
-                   flash_budget: FlashBudget | None = None) -> Classification:
+async def classify(client: httpx.AsyncClient, context: dict) -> Classification:
     primary = primary_provider()
     return await classify_with_providers(client, context, primary, fallback_provider(primary),
-                                         deadline=deadline, attempts=None, flash_budget=flash_budget, interactive=True)
-
-
-def handler_reserve(primary: ModelProvider, fallback: ModelProvider | None = None) -> float:
-    if fallback is not None and fallback.source == "deepseek":
-        return 0.0  # Оставшееся время делят резервная классификация и подготовка ответа.
-    if (primary.source == "deepseek" and primary.model in {"deepseek-flash", "deepseek-v4-flash"}
-            and not primary.reasoning_effort):
-        return FLASH_HANDLER_RESERVE
-    return HANDLER_RESERVE
+                                         interactive=True)
 
 
 async def classify_with_providers(client: httpx.AsyncClient, context: dict, primary: ModelProvider,
-                                  fallback: ModelProvider | None, *, deadline: float | None,
-                                  attempts: list[dict] | None, flash_budget: FlashBudget | None = None,
+                                  fallback: ModelProvider | None, *, attempts: list[dict] | None = None,
                                   interactive: bool = False) -> Classification:
-    """Общий маршрут чата и сравнительного прогона. Deadline включает резерв для обработчика."""
-    cutoff = (deadline if deadline is not None else monotonic() + CHAT_TIMEOUT) - handler_reserve(primary, fallback)
-    budget = flash_budget or FlashBudget()
-    primary_cutoff = budget.deadline(cutoff) if primary.source == "deepseek" else cutoff
+    """Соревнование основного и резервного провайдера с отменой проигравшего."""
     threshold = _min_confidence() if fallback is not None else None
     async with asyncio.TaskGroup() as group:
         focus_check = None
         if interactive and primary.source == "jev" and needs_focus_check(context):
-            focus_check = group.create_task(_check_current_focus(client, primary, context, cutoff, attempts))
-        first = group.create_task(_predict_with_retries(client, primary, context, primary_cutoff, threshold, attempts,
+            focus_check = group.create_task(_check_current_focus(client, primary, context, attempts))
+        first = group.create_task(_predict_with_retries(client, primary, context, threshold, attempts,
                                                        interactive))
         pending = {first: primary}
         backup_reason = "none"
         if fallback is not None:
             delay = 2.0 if fallback.source == "deepseek" else FALLBACK_DELAY
-            await asyncio.wait([first], timeout=min(delay, max(0, cutoff - monotonic())))
+            await asyncio.wait([first], timeout=delay)
             if not first.done() or first.result()[0] is None:
                 backup_reason = first.result()[1] if first.done() else "slow_primary"
-                if monotonic() < cutoff:
-                    backup_cutoff = budget.deadline(cutoff) if fallback.source == "deepseek" else cutoff
-                    backup = group.create_task(_predict_with_retries(client, fallback, context, backup_cutoff, None,
-                                                                    attempts, interactive))
-                    pending[backup] = fallback
+                backup = group.create_task(_predict_with_retries(client, fallback, context, None, attempts, interactive))
+                pending[backup] = fallback
 
         while pending:
             done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
@@ -242,7 +189,7 @@ async def classify_with_providers(client: httpx.AsyncClient, context: dict, prim
                         other.cancel()
                     if focus_check is not None:
                         if not focus_check.done() and getattr(route, "dialogue_act", None) in ("new_request", "followup", "correction", "ambiguous"):
-                            await asyncio.wait([focus_check], timeout=min(0.35, max(0, cutoff - monotonic())))
+                            await asyncio.wait([focus_check], timeout=0.35)
                         if focus_check.done():
                             route = apply_focus(route, focus_check.result(), context["dialogue_state"])
                         else:

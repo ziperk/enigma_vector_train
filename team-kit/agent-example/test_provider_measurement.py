@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import httpx
 
-from classifier import FlashBudget, ClassificationUnavailable, classify_with_providers, handler_reserve
+from classifier import ClassificationUnavailable, classify_with_providers
 from support_agent.classification_prompt import model_context
 from support_agent.dialogue import choice_question
 from support_agent.model_providers import ModelProvider
@@ -59,8 +59,7 @@ class ProviderMeasurementTests(unittest.IsolatedAsyncioTestCase):
                 }})
 
             async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-                route = await classify_with_providers(client, context, JEV, None, attempts=[], interactive=True,
-                                                     deadline=monotonic() + 6)
+                route = await classify_with_providers(client, context, JEV, None, attempts=[], interactive=True)
             with self.subTest(article=article, focus=focus):
                 if selected is None:
                     self.assertEqual((route.dialogue_act, route.intent_id, route.alternative_intent),
@@ -89,7 +88,7 @@ class ProviderMeasurementTests(unittest.IsolatedAsyncioTestCase):
             async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
                 try:
                     return await classify_with_providers(client, context, JEV, DEEPSEEK, attempts=attempts,
-                                                         interactive=True, deadline=monotonic() + 6)
+                                                         interactive=True)
                 finally:
                     failed = {a["provider"] for a in attempts if a["status"] == "provider_error"}
                     self.assertEqual(failed, {"jev", "deepseek"})
@@ -127,8 +126,7 @@ class ProviderMeasurementTests(unittest.IsolatedAsyncioTestCase):
             })
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-            route = await classify_with_providers(client, context, JEV, None, attempts=attempts, interactive=True,
-                                                 deadline=monotonic() + 4)
+            route = await classify_with_providers(client, context, JEV, None, attempts=attempts, interactive=True)
         self.assertEqual((route.dialogue_act, route.intent_id, route.alternative_intent), ("ambiguous", 2, 11))
         self.assertEqual(sum(a["usage"]["prompt_tokens"] for a in attempts), 46)
         self.assertEqual(sum(a.get("purpose") == "context_focus" for a in attempts), 1)
@@ -153,8 +151,7 @@ class ProviderMeasurementTests(unittest.IsolatedAsyncioTestCase):
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             async with asyncio.timeout(1):
-                route = await classify_with_providers(client, context, JEV, None, attempts=attempts, interactive=True,
-                                                     deadline=monotonic() + 6)
+                route = await classify_with_providers(client, context, JEV, None, attempts=attempts, interactive=True)
         self.assertEqual((route.dialogue_act, route.intent_id), ("followup", 2))
         self.assertTrue(cancelled.is_set())
         focus = next(a for a in attempts if a.get("purpose") == "context_focus")
@@ -177,8 +174,7 @@ class ProviderMeasurementTests(unittest.IsolatedAsyncioTestCase):
             }})
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-            route = await classify_with_providers(client, context, JEV, None, attempts=[], interactive=True,
-                                                 deadline=monotonic() + 6)
+            route = await classify_with_providers(client, context, JEV, None, attempts=[], interactive=True)
         self.assertEqual((route.intent_id, route.decision, route.alternative_intent), (15, "self", None))
 
     async def test_declined_scope_resolves_a_pair_only_with_a_confident_exclusion(self):
@@ -200,26 +196,16 @@ class ProviderMeasurementTests(unittest.IsolatedAsyncioTestCase):
                 }})
 
             async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-                route = await classify_with_providers(client, context, JEV, None, attempts=[], interactive=True,
-                                                     deadline=monotonic() + 6)
+                route = await classify_with_providers(client, context, JEV, None, attempts=[], interactive=True)
             self.assertEqual(route.intent_id, 15)
             self.assertEqual(route.decision, "self" if exclusion_confidence == 0.9 else "clarify")
 
-    async def classify(self, respond, primary, fallback=None, *, budget=1):
+    async def classify(self, respond, primary, fallback=None, *, timeout=1):
         self.attempts = []
         transport = httpx.MockTransport(respond)
-        async with httpx.AsyncClient(transport=transport) as client:
-            return await classify_with_providers(client, CONTEXT, primary, fallback,
-                                                 deadline=monotonic() + handler_reserve(primary, fallback) + budget,
-                                                 attempts=self.attempts)
-
-    def test_flash_deadline_does_not_restart_for_generation(self):
-        budget = FlashBudget()
-        with patch("classifier.monotonic", return_value=10):
-            self.assertEqual(budget.deadline(20), 14)
-        with patch("classifier.monotonic", return_value=13):
-            self.assertEqual(budget.deadline(20), 14)
-            self.assertEqual(FlashBudget().deadline(15), 15)
+        with patch("classifier.MODEL_REQUEST_TIMEOUT", timeout):
+            async with httpx.AsyncClient(transport=transport) as client:
+                return await classify_with_providers(client, CONTEXT, primary, fallback, attempts=self.attempts)
 
     async def test_jev_first_then_flash_after_two_seconds(self):
         for slow in (False, True):
@@ -235,7 +221,7 @@ class ProviderMeasurementTests(unittest.IsolatedAsyncioTestCase):
                            for k, v in jev_choices("motif", 15, "self").items()}
                 return httpx.Response(200, json={"answers": answers})
 
-            route = await self.classify(respond, JEV, DEEPSEEK, budget=3)
+            route = await self.classify(respond, JEV, DEEPSEEK, timeout=3)
             self.assertEqual(route.model_dump(), ROUTE)
             if slow:
                 delay = calls["ds.test"] - calls["jev.test"]
@@ -306,9 +292,27 @@ class ProviderMeasurementTests(unittest.IsolatedAsyncioTestCase):
         self.assertCountEqual([(a["provider"], a["status"], a["winner"]) for a in self.attempts],
                               [("jev", "cancelled", False), ("fallback_llm", "ok", True)])
         with self.assertRaises(ClassificationUnavailable):
-            await self.classify(stalled_jev, JEV, budget=0.02)
+            await self.classify(stalled_jev, JEV, timeout=0.02)
         self.assertEqual(len(self.attempts), 1)
         self.assertEqual((self.attempts[0]["status"], self.attempts[0]["usage"]), ("timeout", {}))
+
+    async def test_delayed_backup_gets_its_own_request_timeout(self):
+        primary_finished = asyncio.Event()
+
+        async def respond(request):
+            if request.url.host == "jev.test":
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    primary_finished.set()
+            await primary_finished.wait()
+            return completion({})
+
+        with patch("classifier.FALLBACK_DELAY", 0.05):
+            route = await self.classify(respond, JEV, GPT, timeout=0.15)
+        self.assertEqual(route.model_dump(), ROUTE)
+        self.assertEqual([(a["provider"], a["status"]) for a in self.attempts],
+                         [("jev", "timeout"), ("fallback_llm", "ok")])
 
     async def test_invalid_result_keeps_reported_usage(self):
         def respond(request):

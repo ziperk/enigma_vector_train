@@ -20,16 +20,14 @@ from .subscriber import PROFILE_INTENTS, profile_event
 
 
 STAND_URL = os.getenv("STAND_URL", "http://localhost:8080").rstrip("/")
+STAND_TIMEOUT = 15.0
 logger = logging.getLogger("uvicorn.error")
 
 
 async def transfer_to_operator(payload: dict, authorization: str) -> tuple[int, dict]:
     try:
-        async with httpx.AsyncClient(timeout=5) as client:
-            response = await asyncio.wait_for(
-                client.post(f"{STAND_URL}/handoff", headers={"Authorization": authorization}, json=payload),
-                timeout=5,
-            )
+        async with httpx.AsyncClient(timeout=None) as client, asyncio.timeout(STAND_TIMEOUT):
+            response = await client.post(f"{STAND_URL}/handoff", headers={"Authorization": authorization}, json=payload)
         data = response.json()
     except (TimeoutError, httpx.HTTPError, httpx.InvalidURL, ValueError):
         return 502, {"message": "Стенд не подтвердил передачу обращения."}
@@ -81,7 +79,7 @@ def index_after_response(index: KnowledgeIndex, scope: str, intent: int, query: 
 
 async def lookup(
     client: httpx.AsyncClient, intent: int, request: str, context: dict,
-    authorization: str, deadline: float, *, kb_index: KnowledgeIndex | None = None,
+    authorization: str, *, kb_index: KnowledgeIndex | None = None,
     background: BackgroundTasks | None = None, last_charge: bool = False, reference_turn: int = 0, scope_turn: int = 0,
 ) -> dict:
     headers = {"Authorization": authorization}
@@ -91,9 +89,7 @@ async def lookup(
     path = "/kb/search" if in_kb else "/profile"
     started = monotonic()
     try:
-        if started >= deadline:
-            raise TimeoutError
-        async with asyncio.timeout(deadline - started):
+        async with asyncio.timeout(STAND_TIMEOUT):
             params = None
             if in_kb:
                 scope = cache_scope(authorization) if kb_index is not None else None
@@ -114,10 +110,7 @@ async def lookup(
                             logger.info("kb source=cache intent=%d ms=%.1f", intent, (monotonic() - started) * 1000)
                             return event
                 params = {"q": f"{KB_TOPICS[intent]} {query}"[:500], "limit": 5}
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                raise TimeoutError
-            response = await client.get(f"{STAND_URL}{path}", headers=headers, params=params, timeout=remaining)
+            response = await client.get(f"{STAND_URL}{path}", headers=headers, params=params)
         response.raise_for_status()
         if in_kb:
             body = response.json()

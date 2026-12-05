@@ -1,9 +1,10 @@
-"""Парное сравнение классификаторов на отдельных диалогах при бюджете рабочего чата."""
+"""Парное сравнение классификаторов на отдельных диалогах."""
 
 import argparse
 import asyncio
 import hashlib
 import json
+import math
 import os
 import random
 import sys
@@ -55,30 +56,32 @@ def routes_for(variants):
     return routes
 
 
-async def measure(context, providers):
+async def measure(context, providers, budget=None):
     import httpx
     import classifier
-    from main import DELIVERY_RESERVE, FINAL_EVENT_RESERVE
 
     primary, fallback = providers
     attempts = []
     started = monotonic()
-    deadline = started + classifier.CHAT_TIMEOUT - DELIVERY_RESERVE - FINAL_EVENT_RESERVE
-    # Как в /chat, каждый запрос получает свой HTTP-клиент для обеих моделей.
-    async with httpx.AsyncClient(timeout=classifier.CHAT_TIMEOUT) as client:
+    budget_exceeded = False
+    async with httpx.AsyncClient(timeout=classifier.MODEL_REQUEST_TIMEOUT) as client:
         try:
-            route = await classifier.classify_with_providers(
-                client, context, primary, fallback, deadline=deadline, attempts=attempts)
+            async with asyncio.timeout(budget):
+                route = await classifier.classify_with_providers(client, context, primary, fallback, attempts=attempts)
+        except TimeoutError:
+            budget_exceeded = True
+            prediction = None
         except classifier.ClassificationUnavailable:
             prediction = None
         else:
             prediction = route.model_dump()
             if hasattr(route, "dialogue_act"):
                 prediction["dialogue_act"] = route.dialogue_act
-    return {"elapsed_ms": (monotonic() - started) * 1000, "prediction": prediction, "attempts": attempts}
+    return {"elapsed_ms": (monotonic() - started) * 1000, "prediction": prediction, "attempts": attempts,
+            "budget_exceeded": budget_exceeded}
 
 
-async def collect(contexts, routes, repeats, seed, output):
+async def collect(contexts, routes, repeats, seed, output, budget=None):
     rng = random.Random(seed)
     rows = []
     with output.open("x", encoding="utf-8") as file:
@@ -90,7 +93,7 @@ async def collect(contexts, routes, repeats, seed, output):
                 if (position + repeat) % 2:
                     variants.reverse()
                 for variant in variants:
-                    result = await measure(contexts[case_id], routes[variant])
+                    result = await measure(contexts[case_id], routes[variant], budget)
                     row = {"id": case_id, "variant": variant, "repeat": repeat, **result}
                     rows.append(row)
                     file.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -108,8 +111,8 @@ async def collect(contexts, routes, repeats, seed, output):
 
 def run(args):
     from dotenv import load_dotenv
-    from classifier import CHAT_TIMEOUT, FALLBACK_DELAY, _min_confidence, handler_reserve
-    from main import ChatIn, DELIVERY_RESERVE, FINAL_EVENT_RESERVE
+    from classifier import MODEL_REQUEST_TIMEOUT, FALLBACK_DELAY, _min_confidence
+    from main import ChatIn
     from support_agent.classification_prompt import history_user_limit, model_context
 
     load_dotenv(ROOT / "team-kit/.env")
@@ -131,15 +134,12 @@ def run(args):
         "started_utc": datetime.now(timezone.utc).isoformat(), "seed": args.seed, "repeats": args.repeats,
         "cases_sha256": hashlib.sha256(cases_path.read_bytes()).hexdigest(),
         "models": {v: {p.source: p.model for p in chain if p is not None} for v, chain in routes.items()},
-        "chat_timeout_s": CHAT_TIMEOUT,
-        "classification_budget_s_by_variant": {
-            variant: round(CHAT_TIMEOUT - DELIVERY_RESERVE - FINAL_EVENT_RESERVE - handler_reserve(primary, fallback), 3)
-            for variant, (primary, fallback) in routes.items()
-        },
+        "model_request_timeout_s": MODEL_REQUEST_TIMEOUT, "classification_budget_s": args.classification_budget,
         "fallback_delay_s": FALLBACK_DELAY, "jev_min_confidence": _min_confidence(),
         "history_max_users": history_user_limit(), "prices": prices,
     }
-    rows = asyncio.run(collect(contexts, routes, args.repeats, args.seed, args.output / "predictions.jsonl"))
+    rows = asyncio.run(collect(contexts, routes, args.repeats, args.seed, args.output / "predictions.jsonl",
+                               args.classification_budget))
     # Эталон открывается после сохранения прогнозов всех выбранных вариантов.
     reference = read_records(reference_path)
     if cases.keys() != reference.keys():
@@ -160,10 +160,14 @@ def main(argv=None):
     parser.add_argument("--repeats", type=int, default=1, help="сколько раз проверить каждый вариант на каждой реплике")
     parser.add_argument("--limit", type=int, help="первые N примеров для короткой проверки")
     parser.add_argument("--seed", type=int, default=15, help="порядок предъявления примеров")
+    parser.add_argument("--classification-budget", type=float, metavar="SECONDS",
+                        help="ограничить время классификации реплики только в этом эксперименте")
     parser.add_argument("--prices", type=Path, help="JSON с пользовательскими ставками USD за миллион токенов")
     args = parser.parse_args(argv)
     if args.repeats < 1 or (args.limit is not None and args.limit < 1):
         parser.error("--limit и --repeats должны быть положительными")
+    if args.classification_budget is not None and (not math.isfinite(args.classification_budget) or args.classification_budget <= 0):
+        parser.error("--classification-budget должен быть положительным конечным числом")
     agent_path = str(ROOT / "team-kit/agent-example")
     if agent_path not in sys.path:
         sys.path.insert(0, agent_path)

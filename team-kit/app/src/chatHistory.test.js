@@ -125,27 +125,25 @@ test('reporting a payment requests a read-only check in chat without creating an
   expect(document.body.textContent).not.toContain('баланс уже обновился');
 });
 
-test('a status does not extend the limit and a late reply cannot change the chat', async () => {
+test('a session waits for the final reply even when it takes longer than six seconds', async () => {
   jest.useFakeTimers();
   const finish = delayedReply();
   await click(question);
   const { signal } = runAgent.mock.calls[0][0];
   expect(document.body.textContent).toContain('Идёт проверка');
-  await act(async () => jest.advanceTimersByTime(6000));
-  expect(signal.aborted).toBe(true);
-  expect(document.body.textContent).toContain('Ответ задерживается');
+  await act(async () => jest.advanceTimersByTime(15000));
+  expect(signal.aborted).toBe(false);
+  expect(document.querySelector('.msg.err')).toBeNull();
+  expect(document.querySelector('.conv-clear').disabled).toBe(true);
+  await act(async () => finish({ type: 'message', text: 'Проверили ваш счёт.' }));
+  expect(document.body.textContent).toContain('Проверили ваш счёт.');
   expect(document.querySelector('.conv-clear').disabled).toBe(false);
-  await act(async () => finish({ type: 'message', text: 'Устаревший ответ.' }));
-  expect(document.body.textContent).not.toContain('Устаревший ответ.');
 });
 
-test('a structured guide arriving before the six-second limit is rendered in order', async () => {
-  jest.useFakeTimers();
-  const finish = delayedReply();
-  await click(question);
-  await act(async () => jest.advanceTimersByTime(5500));
+test('a structured guide renders its steps in order', async () => {
   const text = '**Настройка устройства**\n1. Выберите профиль.\n2. Сохраните параметры.';
-  await act(async () => finish({ type: 'message', text }));
+  runAgent.mockReturnValueOnce([{ type: 'message', text }]);
+  await click(question);
   const lines = [...document.querySelectorAll('.msg.in p')];
   expect(lines.map(line => line.textContent)).toEqual([
     'Настройка устройства', '1. Выберите профиль.', '2. Сохраните параметры.',
@@ -153,7 +151,7 @@ test('a structured guide arriving before the six-second limit is rendered in ord
   expect(lines[0].querySelector('strong')).not.toBeNull();
 });
 
-test('an automatic handoff uses only the time left after classification', async () => {
+test('an automatic handoff waits for a delayed ticket after classification', async () => {
   jest.useFakeTimers();
   const finish = delayedReply();
   let confirm;
@@ -165,13 +163,14 @@ test('an automatic handoff uses only the time left after classification', async 
   expect(handoff).toHaveBeenCalledTimes(1);
   const [, signal] = handoff.mock.calls[0];
   expect(signal.aborted).toBe(false);
-  await act(async () => jest.advanceTimersByTime(2500));
-  expect(signal.aborted).toBe(true);
-  expect(document.body.textContent).toContain('Подтверждение от оператора пока не получено');
+  await act(async () => jest.advanceTimersByTime(9000));
+  expect(signal.aborted).toBe(false);
+  expect(document.querySelector('.msg.err')).toBeNull();
+  expect(document.querySelector('.conv-name').textContent).toBe('Виртуальный ассистент');
   await act(async () => confirm({ ticket_id: 'ticket-late', message: 'Готово' }));
   expect(handoff).toHaveBeenCalledTimes(1);
-  expect(document.body.textContent).not.toContain('ticket-late');
-  expect(document.querySelector('.conv-name').textContent).toBe('Виртуальный ассистент');
+  expect(document.body.textContent).toContain('ticket-late');
+  expect(document.querySelector('.conv-name').textContent).toBe('Оператор поддержки');
 });
 
 test('a reply arriving on another screen is restored and sent as dialogue history', async () => {
@@ -361,7 +360,7 @@ test('operator explanation waits for a ticket from the stand', async () => {
   expect(document.querySelector('.conv-name').textContent).toBe('Виртуальный ассистент');
 });
 
-test('retrying a handoff after refresh preserves the request deadline, URL and sanitized body', async () => {
+test('retrying a handoff after refresh preserves the session signal, URL and sanitized body', async () => {
   const ok = (body) => ({ ok: true, json: async () => body });
   global.fetch.mockResolvedValueOnce(ok({ access_token: 'before', refresh_token: 'refresh-token' }));
   await stand.login('9000000001', 'test');
@@ -371,7 +370,7 @@ test('retrying a handoff after refresh preserves the request deadline, URL and s
     .mockResolvedValueOnce(ok({ access_token: 'after', refresh_token: 'new-refresh' }))
     .mockResolvedValueOnce(ok({ ticket_id: 'ticket-42' }));
 
-  const { signal } = new AbortController();
+  const signal = stand.getSessionSignal();
   const result = await stand.handoff({ question: 'Код 123456', intent: 6 }, signal);
   const [[url, original], [, refresh], [retryUrl, retry]] = global.fetch.mock.calls;
   const chatUrl = (process.env.REACT_APP_AGENT_URL || '').replace(/\/+$/, '');

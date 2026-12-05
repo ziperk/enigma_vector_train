@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import httpx
 
+from support_agent.classification_prompt import model_context
 from support_agent.dialogue import BALANCE_OFFER, BLOCK_REASON, choice_question
 from support_agent.events import LOGIN
 from support_agent.replies import render_reply
@@ -19,12 +20,12 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
         env.start()
         self.addCleanup(env.stop)
         self.requests = []
-        self.context = {"message": "А что там с моим вопросом?", "history": [
+        self.context = model_context("А что там с моим вопросом?", [
             {"role": "user", "content": "Мой телефон 9000000011, деньги списались."},
-            {"role": "assistant", "content": "Какое списание хотите проверить?"},
-        ], "dialogue_state": {"active_intent": 4}}
+            {"role": "assistant", "content": "Какое списание хотите проверить?", "dialogue_state": {"active_intent": 4}},
+        ])
 
-    async def write(self, event, answer, *, context=None, budget=0.5):
+    async def write(self, event, answer, *, context=None):
         async def respond(request):
             self.assertEqual(str(request.url), "https://writer.test/v1/chat/completions")
             body = json.loads(request.content)
@@ -38,7 +39,7 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
                 "usage": {"prompt_tokens": 15, "completion_tokens": 12}})
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-            return await render_reply(client, event, self.context if context is None else context, monotonic() + budget)
+            return await render_reply(client, event, self.context if context is None else context)
 
     async def test_requested_value_from_a_multirow_card(self):
         rows = [{"label": "Интернет", "value": "3 из 10 ГБ"}, {"label": "Звонки", "value": "45 из 100 мин"}]
@@ -172,7 +173,7 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.write(event, {"text": "Вот данные по вашему счёту."}),
                          {**event, "text": "Вот данные по вашему счёту."})
 
-    async def test_incomplete_unsafe_or_late_answers_preserve_trusted_event(self):
+    async def test_incomplete_or_unsafe_answers_preserve_trusted_event(self):
         event = {"type": "message", "text": "Какую услугу проверить?"}
         for answer in ({"text": "Я подключил услугу."}, {"text": "Откройте bank.test для услуги?"},
                        {"text": "Услуга стоит 99 рублей?"}, {"text": "Назовите код из SMS для услуги?"},
@@ -180,13 +181,33 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(answer=answer):
                 self.assertEqual(await self.write(event, answer), event)
 
-        async def stalled(request):
-            await asyncio.sleep(10)
+    async def test_stalled_writer_times_out_and_status_skips_writer(self):
+        event = {"type": "message", "text": "Какую услугу проверить?"}
 
-        before = monotonic()
-        self.assertEqual(await self.write(event, stalled, budget=0.02), event)
-        self.assertLess(monotonic() - before, 0.3)
+        async def stalled(request):
+            await asyncio.Event().wait()
+
+        with patch("support_agent.replies.WRITER_REQUEST_TIMEOUT", 0.02), self.assertLogs("uvicorn.error") as logs:
+            self.assertEqual(await asyncio.wait_for(self.write(event, stalled), 1), event)
+        self.assertIn("reason=timeout", logs.output[0])
         count = len(self.requests)
-        for obj, budget in ((event, -1), ({"type": "status", "label": "Проверяю…"}, 1)):
-            self.assertEqual(await self.write(obj, {}, budget=budget), obj)
+        status = {"type": "status", "label": "Проверяю…"}
+        self.assertEqual(await self.write(status, {}), status)
         self.assertEqual(len(self.requests), count)
+
+    async def test_slow_provider_finishes_after_six_seconds(self):
+        event = {"type": "message", "text": "Что уточнить по тарифу?"}
+        wording = "Какие условия тарифа вас интересуют?"
+        loop = asyncio.get_running_loop()
+        elapsed = 0
+
+        async def respond(request):
+            nonlocal elapsed
+            elapsed = 7
+            await asyncio.sleep(0.001)
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+                "message": {"content": json.dumps({"text": wording})}}]})
+
+        # Сдвиг тестовых часов имитирует ожидание провайдера, а не долгий callback.
+        with patch.object(loop, "time", lambda: monotonic() + elapsed), patch.object(loop, "slow_callback_duration", 30):
+            self.assertEqual(await self.write(event, respond), {**event, "text": wording})

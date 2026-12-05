@@ -19,6 +19,7 @@ from .profile_wording import FIELDS, fill_profile_marker, profile_markers
 
 
 logger = logging.getLogger("uvicorn.error")
+WRITER_REQUEST_TIMEOUT = 30.0
 FACT = "{факт}"
 VALUE = "{значение}"
 AVAILABILITY = re.compile(r"\b(?:не\s*)?(?:доступ(?:ен|на|но)|работает|предоставляется|поддерживается)|\bотсутствует", re.I)
@@ -32,7 +33,7 @@ CARD_WORDS = set("вот ниже здесь перед вами сейчас в
                  "именно видны указаны указано указана показаны показано показан отражены для данные информация "
                  "информацию сведения подробнее подробности подробные можете посмотреть посмотрите смотрите "
                  "показываю собраны собрал собрала нашел нашла вижу список перечень раздел карточка карточке "
-                 "привожу отображаются доступны доступны данные проверил проверила результаты проверки сведения "
+                 "привожу отображаются доступны проверил проверила результаты проверки "
                  "профиль профиле профиля актуальные текущие текущий доступные подключению отключению".split())
 # В уточнении с альтернативами можно менять формулировку, но нельзя терять сам выбор.
 CHOICE_CONCEPTS = (
@@ -179,13 +180,10 @@ def _plan(event):
             plan["результат"] = FACT
             if event.get("collapsible_sources") and event.get("rows"):
                 plan["раздел_справки"] = _public_hint(event["rows"][0]["label"])[:140]
-        if pending:
-            # Вопрос будет виден после факта и удерживается в состоянии отдельно от его формулировки.
-            fields.append("follow_up")
-            plan["следующий_шаг"] = _public_hint(pending)
-    if event.get("follow_up"):
+    follow_up = event.get("follow_up") or (pending if fact else None)
+    if follow_up:
         fields.append("follow_up")
-        plan["следующий_шаг"] = _public_hint(event["follow_up"])
+        plan["следующий_шаг"] = _public_hint(follow_up)
     plan["поля"] = fields
     return plan, fact
 
@@ -217,10 +215,7 @@ def _apply(event, plan, fact, answer):
         raise InvalidReply("fields")
     if event["type"] == "handoff" and "summary" not in answer:
         raise InvalidReply("fields")
-    # Дополнительная фраза не должна скрывать правильный основной ответ.
-    # Используем только поля, которые сервер запросил для этого события.
-    answer = {field: answer[field] for field in plan["поля"] if field in answer}
-    text = answer.get("text")
+    text = answer["text"]
     if not isinstance(text, str):
         raise InvalidReply("text")
     text = text.strip()
@@ -278,7 +273,7 @@ def _apply(event, plan, fact, answer):
             result["text"] = f"{text} {follow.strip()}"
         else:
             result["follow_up"] = follow.strip()
-    if "summary" in answer:
+    if event["type"] == "handoff":
         if (not _safe_text(answer["summary"]) or re.search(r"проверил|проверен|подтвержд|установлен", answer["summary"], re.I)
                 or not re.search(r"оператор|специалист|сотрудник|коллег", text, re.I)):
             raise InvalidReply("summary")
@@ -290,60 +285,49 @@ class InvalidReply(ValueError):
     """Короткий код безопасно записывать в лог."""
 
 
-async def render_reply(client, event, context, deadline):
-    """Один вызов без инструментов и повторов, ограниченный оставшимся временем ответа."""
+async def _generate_reply(provider: ModelProvider, client: httpx.AsyncClient, event: dict, context: dict, usage: dict) -> dict:
+    plan, fact = _plan(event)
+    conversation = context if context["message"] else {"message": "", "history": []}
+    request = {"диалог": conversation, "план": plan}
+    output_shape = json.dumps(dict.fromkeys(plan["поля"], "…"), ensure_ascii=False)
+    instructions = f"{PROMPT} Формат ответа для этого хода: {output_shape}. Заполни строки, сохрани имена полей."
+    body = {"model": provider.model, "response_format": {"type": "json_object"}, "messages": [
+        {"role": "system", "content": instructions},
+        {"role": "user", "content": json.dumps(request, ensure_ascii=False)},
+    ]}
+    if provider.model.lower().split("/")[-1].startswith("deepseek"):
+        body.update(thinking={"type": "disabled"}, temperature=0, max_tokens=300)
+    async with asyncio.timeout(WRITER_REQUEST_TIMEOUT):
+        raw = await provider._post(client, "chat/completions", body, usage)
+    choice = raw["choices"][0]
+    message = choice["message"]
+    if (choice.get("finish_reason") != "stop" or message.get("role", "assistant") != "assistant"
+            or message.get("refusal") or message.get("tool_calls") or message.get("function_call")):
+        raise InvalidReply("invalid_choice")
+    return _apply(event, plan, fact, json.loads(message["content"], object_pairs_hook=_unique_keys))
+
+
+async def render_reply(client: httpx.AsyncClient, event: dict, context: dict) -> dict:
+    """Формулирует ответ по плану сервера и обезличенному диалогу из model_context."""
     if event["type"] not in ("message", "card", "error", "handoff"):
         return event
     started = monotonic()
     usage = {}
-    intent = (event.get("classification") or {}).get("intent_id", event.get("intent", 0))
     provider = _writer()
-    reason = "unconfigured" if provider is None else "deadline"
-    try:
-        if provider is None or started >= deadline:
-            return event
-        plan, fact = _plan(event)
-        latest = _public_hint(context["message"])
-        conversation = {"message": latest, "history": []}
-        if latest:
-            for turn in context.get("history", []):
-                content = _public_hint(turn["content"])
-                if content and turn["role"] in ("assistant", "user"):
-                    conversation["history"].append({"role": turn["role"], "content": content})
-            state = context.get("dialogue_state")
-            if state:
-                conversation["dialogue_state"] = {key: state[key] for key in (
-                    "active_intent", "pending_question", "alternative_intent", "offered_step", "knowledge_turn"
-                ) if key in state}
-        request = {"диалог": conversation, "план": plan}
-        output_shape = json.dumps(dict.fromkeys(plan["поля"], "…"), ensure_ascii=False)
-        instructions = f"{PROMPT} Формат ответа для этого хода: {output_shape}. Заполни строки, сохрани имена полей."
-        body = {"model": provider.model, "response_format": {"type": "json_object"}, "messages": [
-            {"role": "system", "content": instructions},
-            {"role": "user", "content": json.dumps(request, ensure_ascii=False)},
-        ]}
-        if provider.model.lower().split("/")[-1].startswith("deepseek"):
-            body.update(thinking={"type": "disabled"}, temperature=0, max_tokens=300)
-        async with asyncio.timeout(max(0, deadline - monotonic())):
-            raw = await provider._post(client, "chat/completions", body, usage)
-        choice = raw["choices"][0]
-        message = choice["message"]
-        if (choice.get("finish_reason") != "stop" or message.get("role", "assistant") != "assistant"
-                or message.get("refusal") or message.get("tool_calls") or message.get("function_call")):
-            raise InvalidReply("invalid_choice")
-        reply = _apply(event, plan, fact, json.loads(message["content"], object_pairs_hook=_unique_keys))
-        if monotonic() >= deadline:
-            return event
-        reason = "unchanged" if reply == event else "accepted"
-        return reply
-    except (TimeoutError, httpx.TimeoutException):
-        reason = "timeout"
-    except InvalidReply as error:
-        reason = str(error)
-    except (ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError, httpx.HTTPError) as error:
-        reason = type(error).__name__
-    finally:
-        logger.info("reply_source=%s reason=%s event=%s intent=%s ms=%.1f prompt_tokens=%s completion_tokens=%s cost=%s",
-                    "model" if reason == "accepted" else "fallback", reason, event["type"], intent,
-                    (monotonic() - started) * 1000, usage.get("prompt_tokens"), usage.get("completion_tokens"), usage.get("cost"))
-    return event
+    reply = event
+    reason = "unconfigured"
+    if provider is not None:
+        try:
+            reply = await _generate_reply(provider, client, event, context, usage)
+            reason = "unchanged" if reply == event else "accepted"
+        except (TimeoutError, httpx.TimeoutException):
+            reason = "timeout"
+        except InvalidReply as error:
+            reason = str(error)
+        except (ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError, httpx.HTTPError) as error:
+            reason = type(error).__name__
+    intent = (event.get("classification") or {}).get("intent_id", event.get("intent", 0))
+    logger.info("reply_source=%s reason=%s event=%s intent=%s ms=%.1f prompt_tokens=%s completion_tokens=%s cost=%s",
+                "model" if reason == "accepted" else "fallback", reason, event["type"], intent,
+                (monotonic() - started) * 1000, usage.get("prompt_tokens"), usage.get("completion_tokens"), usage.get("cost"))
+    return reply

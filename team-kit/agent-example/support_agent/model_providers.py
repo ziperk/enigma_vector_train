@@ -438,7 +438,6 @@ class ModelProvider:
         except (httpx.ConnectError, httpx.ConnectTimeout):
             if not retry_connect:
                 raise
-            # Соединение не установлено. Общий дедлайн снаружи охватывает обе попытки.
             response = await client.post(url, headers=headers, json=body)
         try:
             data = response.json(object_pairs_hook=_unique_keys)

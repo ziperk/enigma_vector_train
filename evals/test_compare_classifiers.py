@@ -1,5 +1,6 @@
 """Проверка парного прогона и отделения эталона от входа модели без платных вызовов."""
 import io
+import asyncio
 import json
 import os
 import unittest
@@ -68,6 +69,27 @@ class CompareTests(unittest.TestCase):
             rows = [json.loads(line) for line in (out / "predictions.jsonl").read_text().splitlines()]
             self.assertEqual([row["variant"] for row in rows], ["jev_gpt", "deepseek", "deepseek", "jev_gpt"])
             summary = json.loads((out / "summary.json").read_text())
+            self.assertIsNone(summary["run"]["classification_budget_s"])
             self.assertEqual(summary["variants"]["deepseek"]["correct_all"], 2)
             self.assertEqual(summary["variants"]["jev_gpt"]["usage"]["known_prompt_tokens"], 50)
             self.assertNotIn("test-key", (out / "summary.json").read_text())
+
+    def test_explicit_experiment_budget_cancels_the_model_and_records_timeout(self):
+        import httpx
+
+        async def stalled(request):
+            await asyncio.Event().wait()
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "run"
+            env = {"DEEPSEEK_BASE_URL": "https://deepseek.test/v1", "DEEPSEEK_API_KEY": "test-key"}
+            client = httpx.AsyncClient
+            with patch.dict(os.environ, env), patch("dotenv.load_dotenv"), redirect_stdout(io.StringIO()), \
+                    patch.object(httpx, "AsyncClient", side_effect=lambda **kw:
+                                 client(transport=httpx.MockTransport(stalled), **kw)):
+                self.assertEqual(comparison.main(["--output", str(out), "--variant", "deepseek", "--limit", "1",
+                                                  "--classification-budget", "0.05"]), 0)
+            row = json.loads((out / "predictions.jsonl").read_text())
+            self.assertTrue(row["budget_exceeded"])
+            self.assertIsNone(row["prediction"])
+            self.assertEqual(row["attempts"][0]["status"], "cancelled")

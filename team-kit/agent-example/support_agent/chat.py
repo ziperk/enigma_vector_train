@@ -7,7 +7,7 @@ from contextlib import aclosing
 import httpx
 from starlette.background import BackgroundTasks
 
-from classifier import ClassificationUnavailable, FlashBudget, classify, model_context
+from classifier import ClassificationUnavailable, classify, model_context
 
 from .classification_prompt import Classification
 from .conversation import choose_topic, resolve_turn, selected_read_topic
@@ -27,10 +27,6 @@ from .subscriber.operations import LAST_PAYMENT_REQUEST, SHORT_CHARGE
 from .subscriber.services import requests_promised_payment
 
 
-# После события handoff браузер ждёт от стенда номер обращения в том же дедлайне.
-HANDOFF_RESERVE = 1.5
-
-
 def ask_for_request(state: dict | None) -> dict:
     if state and state.get("alternative_intent"):
         plan = choose_topic(state["active_intent"], state["alternative_intent"])
@@ -46,8 +42,7 @@ def ask_for_request(state: dict | None) -> dict:
 
 
 async def handle(request: str, history: list[dict], authorization: str,
-                 kb_index: KnowledgeIndex, background: BackgroundTasks, *, model_client: httpx.AsyncClient,
-                 deadline: float) -> AsyncIterator[dict]:
+                 kb_index: KnowledgeIndex, background: BackgroundTasks, *, model_client: httpx.AsyncClient) -> AsyncIterator[dict]:
     auth = re.fullmatch(r"(?i)Bearer +([A-Za-z0-9._~+/=-]+)", authorization)
     if not auth:
         yield LOGIN
@@ -59,22 +54,20 @@ async def handle(request: str, history: list[dict], authorization: str,
     request = redact_chat_text(request, auth[1])
     history = [{**turn, "content": redact_chat_text(turn["content"], auth[1])} for turn in history]
     context = model_context(subscriber, history, auth[1])
-    flash_budget = FlashBudget()
     events = plan_turn(subscriber, request, history, context, authorization, kb_index, background,
-                       model_client=model_client, deadline=deadline, flash_budget=flash_budget)
+                       model_client=model_client)
     async with aclosing(events):
         async for event in events:
             if event["type"] == "status":
                 yield event
                 continue
-            write_deadline = deadline - HANDOFF_RESERVE if event["type"] == "handoff" else deadline
-            yield await render_reply(model_client, event, context, flash_budget.deadline(write_deadline))
+            yield await render_reply(model_client, event, context)
             return
 
 
 async def plan_turn(subscriber: SubscriberMessage, request: str, history: list[dict], context: dict,
                     authorization: str, kb_index: KnowledgeIndex, background: BackgroundTasks, *,
-                    model_client: httpx.AsyncClient, deadline: float, flash_budget: FlashBudget) -> AsyncIterator[dict]:
+                    model_client: httpx.AsyncClient) -> AsyncIterator[dict]:
     """Определяет факты, вопросы и разрешённые действия для финального ответа."""
     state = context.get("dialogue_state")
     previous = history[-1]["content"] if history and history[-1]["role"] == "assistant" else ""
@@ -93,7 +86,7 @@ async def plan_turn(subscriber: SubscriberMessage, request: str, history: list[d
         route = Classification(topic="motif", intent_id=9, decision="clarify")
     else:
         try:
-            route = await classify(model_client, context, deadline=deadline, flash_budget=flash_budget)
+            route = await classify(model_client, context)
         except ClassificationUnavailable:
             route = None
 
@@ -137,8 +130,8 @@ async def plan_turn(subscriber: SubscriberMessage, request: str, history: list[d
     if event is None:
         yield {"type": "status", "label": lookup_status(route.intent_id)}
         lookup_context = {**context, "message": TOPIC_NAMES[route.intent_id]} if selection else context
-        async with httpx.AsyncClient(timeout=5) as subscriber_client:
-            event = await lookup(subscriber_client, route.intent_id, subscriber.text, lookup_context, authorization, deadline,
+        async with httpx.AsyncClient(timeout=None) as subscriber_client:
+            event = await lookup(subscriber_client, route.intent_id, subscriber.text, lookup_context, authorization,
                                  kb_index=kb_index, background=background, last_charge=period == "last",
                                  reference_turn=reference, scope_turn=scope_turn)
         if event["type"] == "error":

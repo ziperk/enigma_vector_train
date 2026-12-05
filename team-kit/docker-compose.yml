@@ -10,7 +10,6 @@ services:
         REACT_APP_CLIENT_SECRET: ${CLIENT_SECRET}
         # Адрес агента так, как его видит БРАУЗЕР (не имя сервиса в docker-сети)
         REACT_APP_AGENT_URL: ${AGENT_PUBLIC_URL:-http://localhost:8000/chat}
-        REACT_APP_CHAT_TIMEOUT_SECONDS: ${CHAT_TIMEOUT_SECONDS:-6}
     ports: ["3000:80"]
 
   agent:   # замените своим агентом
@@ -32,5 +31,4 @@ services:
       RESPONSE_LLM_API_KEY: ${RESPONSE_LLM_API_KEY:-}
       JEV_MIN_CONFIDENCE: ${JEV_MIN_CONFIDENCE:-0.75}
       CHAT_HISTORY_MAX_USER_MESSAGES: ${CHAT_HISTORY_MAX_USER_MESSAGES:-20}
-      CHAT_TIMEOUT_SECONDS: ${CHAT_TIMEOUT_SECONDS:-6}
     ports: ["8000:8000"]

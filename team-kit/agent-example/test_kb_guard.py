@@ -2,7 +2,6 @@
 
 import asyncio
 import unittest
-from time import monotonic
 from unittest.mock import Mock, patch
 
 import httpx
@@ -188,14 +187,13 @@ class KnowledgeCardGuardTests(unittest.TestCase):
 
 
 class KnowledgeSearchTests(unittest.IsolatedAsyncioTestCase):
-    async def search(self, respond, *, remaining=1, index=None):
+    async def search(self, respond, *, index=None):
         question = "Я в Китае, что с интернетом?"
         context = {"message": question, "history": []}
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-            return await lookup(client, 10, question, context, "Bearer test", monotonic() + remaining,
-                                kb_index=index)
+            return await lookup(client, 10, question, context, "Bearer test", kb_index=index)
 
-    async def test_search_finishes_within_remaining_time(self):
+    async def test_search_reads_stand_response(self):
         article = {"title": "Справка", "section": "Китай", "text": "Условия интернета в поездке."}
         for body in ([article], {"results": [article]}):
             async def respond(request):
@@ -208,15 +206,13 @@ class KnowledgeSearchTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await self.search(respond))["rows"],
                                  [{"label": "Справка · Китай", "value": article["text"]}])
 
-    async def test_search_stops_at_chat_deadline(self):
+    async def test_stalled_stand_returns_retry_message(self):
         async def stalled_stand(request):
             await asyncio.sleep(0.1)
             self.fail("Истёк срок ответа")
 
-        self.assertIn("Повторите вопрос", (await self.search(stalled_stand, remaining=0.01))["text"])
-        never_called = Mock()
-        self.assertIn("Повторите вопрос", (await self.search(never_called, remaining=0))["text"])
-        never_called.assert_not_called()
+        with patch("support_agent.stand.STAND_TIMEOUT", 0.01):
+            self.assertIn("Повторите вопрос", (await self.search(stalled_stand))["text"])
 
     async def test_stalled_cache_does_not_delay_response_or_start_stand_lookup(self):
         async def stalled_cache(*args):
@@ -224,9 +220,9 @@ class KnowledgeSearchTests(unittest.IsolatedAsyncioTestCase):
             self.fail("Истёк срок ответа")
 
         remote = Mock()
-        with patch("support_agent.stand.cache_scope", return_value="scope"), \
+        with patch("support_agent.stand.STAND_TIMEOUT", 0.01), patch("support_agent.stand.cache_scope", return_value="scope"), \
                 patch("support_agent.stand.asyncio.to_thread", side_effect=stalled_cache) as cache:
-            answer = await self.search(remote, remaining=0.01, index=Mock())
+            answer = await self.search(remote, index=Mock())
         self.assertIn("Повторите вопрос", answer["text"])
         cache.assert_awaited_once()
         remote.assert_not_called()

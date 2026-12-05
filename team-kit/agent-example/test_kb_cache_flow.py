@@ -29,7 +29,6 @@ class KnowledgeCacheFlowTests(unittest.TestCase):
     def setUp(self):
         self.sent_cards = []
         self.paths = []
-        self.timeouts = []
         self.answer = httpx.Response(200, json={"results": [ARTICLE]})
         expires = int(time.time()) + 3600
         self.alice = session("alice", expires)
@@ -60,7 +59,6 @@ class KnowledgeCacheFlowTests(unittest.TestCase):
         self.assertEqual(request.method, "GET")
         self.assertEqual(request.url.host, "stand.test")
         self.paths.append((request.url.path, request.headers["Authorization"]))
-        self.timeouts.append(request.extensions["timeout"])
         return self.answer
 
     def ask(self, text=QUESTION, authorization=None):
@@ -131,20 +129,6 @@ class KnowledgeCacheFlowTests(unittest.TestCase):
             self.assertIn("75 рублей за минуту", event["text"])
             self.assertEqual(event["rows"][0]["value"], price["text"])
         self.assertEqual(self.paths, [("/kb/search", self.alice)] * 2)
-
-    def test_http_timeout_uses_remaining_chat_budget_after_cache_lookup(self):
-        with patch.object(main, "CHAT_TIMEOUT", 4), patch.object(main, "monotonic", return_value=100), \
-                patch.object(stand, "monotonic", return_value=100.5) as clock:
-            def cache_miss(*args):
-                clock.return_value += 2
-                return []
-
-            with patch.object(main.app.state.kb_index, "search", side_effect=cache_miss):
-                self.assertEqual(self.ask()["type"], "card")
-        expected = 1.5 - main.DELIVERY_RESERVE - main.FINAL_EVENT_RESERVE
-        self.assertEqual(len(self.timeouts), 1)
-        for timeout in self.timeouts[0].values():
-            self.assertAlmostEqual(timeout, expected)
 
     def test_profile_is_fetched_for_each_request(self):
         self.classify.return_value = Classification(topic="motif", intent_id=15, decision="self")
