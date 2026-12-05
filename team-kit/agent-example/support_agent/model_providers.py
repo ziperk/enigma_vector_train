@@ -175,6 +175,11 @@ class ModelProvider:
                 {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
             ]}
             if self.source == "deepseek":
+                body["response_format"] = {"type": "json_object"}
+                body["messages"][0]["content"] += (
+                    " Верни плоский JSON-объект. intent_id — число, остальные поля — строки "
+                    "с выбранными метками из словаря."
+                )
                 body["thinking"] = {"type": "enabled" if self.reasoning_effort else "disabled"}
                 if self.reasoning_effort:
                     body.pop("temperature")

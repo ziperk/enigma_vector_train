@@ -120,6 +120,20 @@ test('a status does not extend the limit and a late reply cannot change the chat
   expect(document.body.textContent).not.toContain('Устаревший ответ.');
 });
 
+test('a structured guide arriving before the six-second limit is rendered in order', async () => {
+  jest.useFakeTimers();
+  const finish = delayedReply();
+  await click(question);
+  await act(async () => jest.advanceTimersByTime(5500));
+  const text = '**Настройка устройства**\n1. Выберите профиль.\n2. Сохраните параметры.';
+  await act(async () => finish({ type: 'message', text }));
+  const lines = [...document.querySelectorAll('.msg.in p')];
+  expect(lines.map(line => line.textContent)).toEqual([
+    'Настройка устройства', '1. Выберите профиль.', '2. Сохраните параметры.',
+  ]);
+  expect(lines[0].querySelector('strong')).not.toBeNull();
+});
+
 test('an automatic handoff uses only the time left after classification', async () => {
   jest.useFakeTimers();
   const finish = delayedReply();

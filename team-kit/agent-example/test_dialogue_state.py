@@ -36,7 +36,11 @@ class DialogueStateTests(unittest.TestCase):
             }})
         if request.url.path == "/kb/search":
             self.kb_query = request.url.params["q"]
-            return httpx.Response(200, json={"results": [{"title": "Роуминг", "text": "Условия связи."}]})
+            return httpx.Response(200, json={"results": [
+                {"title": "Роуминг", "section": "Вьетнам", "text": "Во Вьетнаме доступны звонки в роуминге."},
+                {"title": "Роуминг", "section": "Египет", "text": "В Египте можно принимать SMS в роуминге."},
+                {"title": "Роуминг", "section": "Турция", "text": "В Турции доступен интернет в роуминге."},
+            ]})
         self.assertEqual((request.method, request.url.path), ("GET", "/profile"))
         return httpx.Response(200, json={"billing": {
             "balance": [{"sum": "75"}],
@@ -105,6 +109,7 @@ class DialogueStateTests(unittest.TestCase):
         event = self.turn([], "Здравствуйте Роуминг во Вьетнаме", ("motif", 10, "clarify"))
         self.assertEqual(event["classification"]["decision"], "self")
         self.assertEqual(event["title"], "Из базы знаний МОТИВ")
+        self.assertIn("Во Вьетнаме доступны звонки", event["text"])
         self.assertIn("Вьетнаме", self.kb_query)
 
     def test_simple_service_instructions_do_not_force_an_operator(self):
@@ -286,9 +291,12 @@ class DialogueStateTests(unittest.TestCase):
         history = self.blocking_question()
         event = self.turn(history, "Роуминг в Турции?", ("motif", 10, "self"), act="new_request")
         self.assertEqual(event["dialogue_state"]["active_intent"], 10)
+        self.assertIn("В Турции доступен интернет", event["text"])
         self.assertIn("Турции", self.kb_query)
         self.assertNotIn("заблокировать", self.kb_query)
-        self.turn(history, "А в Египте?", ("motif", 10, "self"), act="followup")
+        followup = self.turn(history, "А в Египте?", ("motif", 10, "self"), act="followup")
+        self.assertIn("В Египте можно принимать SMS", followup["text"])
+        self.assertNotIn("Турции", followup["text"])
         self.assertIn("Египте", self.kb_query)
         self.assertNotIn("Турции", self.kb_query)
         self.assertNotIn("заблокировать", self.kb_query)
@@ -297,7 +305,7 @@ class DialogueStateTests(unittest.TestCase):
             {"role": "user", "content": "Хочу заблокировать номер"},
             {"role": "assistant", "content": history[1]["content"]},
             {"role": "user", "content": "Роуминг в Турции?"},
-            {"role": "assistant", "content": "Условия связи."},
+            {"role": "assistant", "content": event["text"]},
         ])
 
     def test_switch_to_activation_lists_all_available_options(self):

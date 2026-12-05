@@ -108,10 +108,15 @@ async def lookup(
                         logger.warning("kb cache search failed error_type=%s", type(exc).__name__)
                         cached = []
                     if cached:
-                        logger.info("kb source=cache intent=%d ms=%.1f", intent, (monotonic() - started) * 1000)
-                        return kb_card(cached, question, intent, query=query)
+                        event = kb_card(cached, question, intent, query=query)
+                        if event["type"] == "card":
+                            logger.info("kb source=cache intent=%d ms=%.1f", intent, (monotonic() - started) * 1000)
+                            return event
                 params = {"q": f"{KB_TOPICS[intent]} {query}"[:500], "limit": 5}
-            response = await client.get(f"{STAND_URL}{path}", headers=headers, params=params)
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            response = await client.get(f"{STAND_URL}{path}", headers=headers, params=params, timeout=remaining)
         response.raise_for_status()
         if in_kb:
             body = response.json()

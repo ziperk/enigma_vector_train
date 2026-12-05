@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import math
 import os
 from collections.abc import Mapping
 from time import monotonic, time
@@ -13,10 +14,24 @@ from support_agent.model_providers import LowConfidence, ModelProvider, fallback
 
 
 logger = logging.getLogger("uvicorn.error")
-CHAT_TIMEOUT = 6.0
+MAX_CHAT_TIMEOUT = 6.0
+
+
+def _chat_timeout() -> float:
+    try:
+        seconds = float(os.getenv("CHAT_TIMEOUT_SECONDS", "6"))
+    except ValueError:
+        return MAX_CHAT_TIMEOUT
+    if not math.isfinite(seconds) or seconds <= 0:
+        return MAX_CHAT_TIMEOUT
+    return max(1.0, min(seconds, MAX_CHAT_TIMEOUT))
+
+
+CHAT_TIMEOUT = _chat_timeout()
 FALLBACK_DELAY = 1.5
-HANDLER_RESERVE = 2.0
-FLASH_HANDLER_RESERVE = 1.65  # 4 с на классификацию после резервов доставки и финального события.
+# При сокращённом дедлайне оставляем время и классификации, и обработчику.
+HANDLER_RESERVE = CHAT_TIMEOUT * (2.0 / MAX_CHAT_TIMEOUT)
+FLASH_HANDLER_RESERVE = CHAT_TIMEOUT * (1.65 / MAX_CHAT_TIMEOUT)
 DEFAULT_MIN_CONFIDENCE = 0.75
 PROVIDER_ATTEMPTS = 4
 CHAT_RETRY_DELAY = 0.1

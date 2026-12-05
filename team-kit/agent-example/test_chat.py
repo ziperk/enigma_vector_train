@@ -31,7 +31,12 @@ class ChatTests(unittest.TestCase):
         self.profile = httpx.Response(200, json={
             "billing": {"balance": [{"sum": "100.01"}, {"sum": -0.1}]}
         })
-        self.kb = {"results": [{"title": "Справка МОТИВ", "text": "Условия для абонентов."}]}
+        self.kb = {"results": [
+            {"title": "Смена тарифа", "text": "Выберите новый тариф в личном кабинете."},
+            {"title": "Настройка режима модема", "text": "Включите режим модема в настройках телефона."},
+            {"title": "Роуминг в Египте", "text": "В Египте доступны звонки в роуминге."},
+            {"title": "Роуминг в Турции", "text": "В Турции доступен мобильный интернет в роуминге."},
+        ]}
         self.enterContext(patch.dict(os.environ, LLM_BASE_URL="https://model.test/v1",
                                      LLM_MODEL="jev-latest", LLM_API_KEY="model-key"))
         self.enterContext(patch.object(stand, "STAND_URL", "https://stand.test"))
@@ -418,6 +423,8 @@ class ChatTests(unittest.TestCase):
                 self.calls.clear()
                 events = self.read_events("  А в Турции?  ", history=history)
                 self.assertEqual(events[-1]["type"], "card")
+                self.assertIn("В Турции доступен мобильный интернет", events[-1]["text"])
+                self.assertNotIn("Египте", events[-1]["text"])
                 self.assertEqual(self.calls, [*endpoints, "/kb/search"])
                 self.assertEqual(self.context, {
                     "message": "А в Турции?",
@@ -532,10 +539,10 @@ class ChatTests(unittest.TestCase):
             (5, "Почему платёж не зачислился?", {"title": "Платёж не зачислился"}, "/profile"),
             (6, "Почему номер заблокирован?", {"type": "message"}, None),
             (7, "Интернет медленный", {"type": "message"}, "/profile"),
-            (8, "Как сменить тариф?", {"title": "Из базы знаний МОТИВ"}, "/kb/search"),
+            (8, "Как сменить тариф?", {"text": "Выберите новый тариф в личном кабинете."}, "/kb/search"),
             (9, "Отключите Кино", {"title": "Изменение услуги"}, "/profile"),
-            (10, "Какие условия роуминга в Египте?", {"title": "Из базы знаний МОТИВ"}, "/kb/search"),
-            (11, "Как настроить режим модема?", {"title": "Из базы знаний МОТИВ"}, "/kb/search"),
+            (10, "Какие условия роуминга в Египте?", {"text": "В Египте доступны звонки в роуминге."}, "/kb/search"),
+            (11, "Как настроить режим модема?", {"text": "Включите режим модема в настройках телефона."}, "/kb/search"),
             (12, "Когда следующая абонплата?", {"title": "Абонплата"}, "/profile"),
             (14, "Добавьте 3 гигабайта", {"title": "Изменение услуги"}, "/profile"),
         ]:

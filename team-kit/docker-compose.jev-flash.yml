@@ -4,7 +4,7 @@ services:
       LLM_BASE_URL: ""
       JEV_BASE_URL: ${JEV_BASE_URL:?Set JEV_BASE_URL in team-kit/.env}
       JEV_API_KEY: ${JEV_API_KEY:?Set JEV_API_KEY in team-kit/.env}
-      FALLBACK_LLM_MODEL: deepseek-flash
-      FALLBACK_LLM_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
-      FALLBACK_LLM_API_KEY: ${DEEPSEEK_API_KEY:?Set DEEPSEEK_API_KEY in team-kit/.env}
+      FALLBACK_LLM_MODEL: ${FALLBACK_LLM_MODEL:?Set FALLBACK_LLM_MODEL in team-kit/.env}
+      FALLBACK_LLM_BASE_URL: ${FALLBACK_LLM_BASE_URL:?Set FALLBACK_LLM_BASE_URL in team-kit/.env}
+      FALLBACK_LLM_API_KEY: ${FALLBACK_LLM_API_KEY:?Set FALLBACK_LLM_API_KEY in team-kit/.env}
       DEEPSEEK_REASONING_EFFORT: ""

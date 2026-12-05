@@ -119,7 +119,7 @@ async def handle(request: str, history: list[dict], authorization: str,
         if event["type"] == "error":
             yield event
             return
-        if not subscriber.filtered and route.decision == "self" and not (use_flash and event.get("collapsible_sources")):
+        if not subscriber.filtered and route.decision == "self" and not event.get("collapsible_sources"):
             event = await phrase_reply(model_client, event, route.intent_id, context["message"],
                                        deadline=deadline, use_model=not use_flash)
     if subscriber.filtered:

@@ -38,6 +38,107 @@ class KnowledgeCardGuardTests(unittest.TestCase):
         event = kb_card(validated_articles(articles), "Как настроить APN на Android?", 11)
         self.assertEqual(event["rows"], [{"label": "Мобильный Интернет · Особенности", "value": "APN: inet.ycc.ru"}])
 
+    def test_selects_current_destination_and_preserves_service_price_units_and_exception(self):
+        source = {"title": "Справочник для поездок", "section": "В Норвегии",
+                  "text": "В Норвегии разговор стоит 18 рублей за минуту.\n"
+                          "В Швеции интернет стоит 31 рубль за МБ.\n"
+                          "В Норвегии трафик стоит 4,25 ₽ за МБ.\nТолько с пакетом «Север»."}
+        question = "Почём интернет в Норвегии?"
+        event = kb_card([source], question, 10, query=f"{question} До этого спрашивал про связь в Швеции.")
+        self.assertIn("4,25 ₽ за МБ.", event["text"])
+        self.assertIn("Только с пакетом «Север».", event["text"])
+        self.assertNotIn("31", event["text"])
+        self.assertNotIn("18", event["text"])
+        self.assertTrue(event["collapsible_sources"])
+        self.assertEqual(event["rows"][0]["value"], source["text"])
+        for unavailable in ("Сколько стоят звонки в Швеции?", "Какова цена SMS в Норвегии?"):
+            self.assertEqual(kb_card([source], unavailable, 10)["type"], "message")
+
+    def test_clarifies_conflicting_service_status_and_respects_article_section(self):
+        sources = [{"title": "Доступность", "section": "В Исландии", "text": "Доступен мобильный интернет."},
+                   {"title": "Международная связь", "text": "В Исландии мобильный интернет не работает."}]
+        event = kb_card(sources, "Как работает интернет в Исландии?", 10)
+        self.assertIn("разные условия", event["text"])
+        self.assertTrue(event["dialogue_state"]["pending_question"])
+        sources[1]["text"] = "В Финляндии мобильный интернет не работает."
+        self.assertEqual(kb_card(sources, "Как работает интернет в Исландии?", 10)["type"], "card")
+
+    def test_price_can_be_answered_by_explicit_roaming_unavailability(self):
+        source = {"title": "Памятка", "text": "В Армении роуминг недоступен."}
+        self.assertEqual(kb_card([source], "Сколько стоит интернет в Армении?", 10)["text"], source["text"])
+        for unrelated in ("В Армении не поддерживается автоплатёж.", "В Армении звонок стоит 3 рубля."):
+            self.assertEqual(kb_card([{**source, "text": unrelated}],
+                                     "Сколько стоит интернет в Армении?", 10)["type"], "message")
+
+    def test_procedure_keeps_actions_in_order_and_following_qualifications(self):
+        source = {"title": "Помощь с подключением", "text": "Параметры модема:\n"
+                  "1) Откройте настройки.\n2) Создайте новый профиль модема.\n"
+                  "3) Сохраните изменения.\nПри смене SIM повторите настройку.\n"
+                  "Другие услуги:\n1) Нажмите кнопку оплаты."}
+        answer = kb_card([source], "Как настроить модем?", 11)["text"]
+        self.assertIn("1. Откройте настройки.\n2. Создайте новый профиль модема.\n3. Сохраните изменения.", answer)
+        self.assertIn("При смене SIM повторите настройку.", answer)
+        self.assertNotIn("оплаты", answer)
+
+    def test_alternatives_are_not_ordered_and_recovery_only_uses_documented_channels(self):
+        source = {"title": "Способы настройки", "text": "Варианты автоматической настройки:\n"
+                  "• Профиль приходит в SMS после активации.\n"
+                  "Способы ручной настройки:\n- Получить параметры у специалиста в салоне.\n"
+                  "- Запросить файл в приложении."}
+        question = "Как получить автоматические параметры?"
+        answer = kb_card([source], question, 11)["text"]
+        self.assertIn("Профиль приходит в SMS после активации.", answer)
+        self.assertIn("• Получить параметры у специалиста в салоне.\n• Запросить файл в приложении.", answer)
+        self.assertNotIn("1.", answer)
+        source["text"] = source["text"].split("\nСпособы ручной")[0]
+        self.assertNotIn("ручной", kb_card([source], question, 11)["text"])
+
+    def test_qualified_apn_comes_from_article_and_matches_requested_plan(self):
+        source = {"title": "Настройки точки доступа", "text":
+                  "Доступные APN: basic.example, club.example (для корпоративной группы)."}
+        answer = kb_card([source], "Какая APN нужна для корпоративной группы?", 11)["text"]
+        self.assertIn("club.example (для корпоративной группы)", answer)
+        self.assertNotIn("basic.example", answer)
+        self.assertIn("basic.example", kb_card([source], "Подскажите APN", 11)["text"])
+
+    def test_subscriber_summary_keeps_channel_and_exception_without_copying_notification_templates(self):
+        source = {"title": "Личный кабинет абонента",
+                  "text": "- Изменение тарифного плана, в т.ч. в МП (искл. тариф «Семейный»)."}
+        text = kb_card([source], "Как изменить тарифный план?", 8)["text"]
+        self.assertIn("В личном кабинете", text)
+        self.assertIn("Семейный", text)
+        self.assertIn("в том числе в мобильном приложении (исключение —", text)
+        source = {"title": "Настройка", "text": "Варианты автоматической настройки:\n"
+                  "- При активации настройки придут в СМС с текстом «Введите PIN 4321 и наберите *567#».\n"
+                  "- КЦ, СО.\nСпособы ручной настройки:\n- В чате приложения подскажут параметры."}
+        text = kb_card([source], "Как получить автоматические настройки?", 11)["text"]
+        self.assertIn("При активации", text)
+        self.assertIn("В чате приложения", text)
+        for internal in ("4321", "*567#", "КЦ, СО", "с текстом"):
+            self.assertNotIn(internal, text)
+
+    def test_selects_an_answer_to_the_question_even_when_the_first_fact_mentions_the_subject(self):
+        examples = [
+            (11, "По какой причине не работает раздача?", "Раздача", "Включите раздачу данных.",
+             "В международном роуминге раздача запрещена."),
+            (10, "Где проверить покрытие сети?", "Покрытие сети", "Покрытие сети зависит от рельефа.",
+             "Карту покрытия можно посмотреть в приложении."),
+            (8, "Как перейти на свой тариф?", "Переход между тарифами", "Смена тарифа занимает сутки.",
+             "Перейдите на тариф через кабинет абонента."),
+            (8, "Могу ли я подключить безлимит?", "Безлимит", "Безлимит действует в домашнем регионе.",
+             "Пакет закрыт для новых подключений."),
+            (8, "Можно перейти на тариф с безлимитом?", "Безлимит", "Безлимит действует в домашнем регионе.",
+             "Пакет закрыт для новых подключений."),
+            (10, "Как посмотреть покрытие сети?", "Покрытие сети", "Покрытие сети зависит от рельефа.",
+             "Карту покрытия можно посмотреть в приложении."),
+        ]
+        for intent, question, title, distraction, evidence in examples:
+            with self.subTest(question=question):
+                source = {"title": title, "text": distraction}
+                self.assertEqual(kb_card([source], question, intent)["type"], "message")
+                source["text"] += "\n" + evidence
+                self.assertIn(evidence, kb_card([source], question, intent)["text"])
+
 
 class KnowledgeSearchTests(unittest.IsolatedAsyncioTestCase):
     async def search(self, respond, *, remaining=1, index=None):

@@ -15,6 +15,27 @@ def jev_answers(goal, decision, *, purpose="undisclosed", authority="ordinary", 
 
 
 class ProviderOutputTests(unittest.IsolatedAsyncioTestCase):
+    async def test_deepseek_json_mode_on_independent_and_contextual_turns(self):
+        labels = {"topic": "motif", "intent_id": 15, "decision": "self"}
+        cases = [
+            ({"message": "Сколько денег на счёте?", "history": []}, labels),
+            ({"message": "А сколько осталось?", "history": [], "dialogue_state": {"active_intent": 15}},
+             {**labels, "dialogue_act": "followup"}),
+        ]
+        model = ModelProvider("deepseek", "https://gateway.test/v1", "deepseek-flash", "")
+        for context, expected in cases:
+            def reply(request):
+                payload = json.loads(request.content)
+                self.assertEqual(payload["thinking"], {"type": "disabled"})
+                self.assertEqual(payload["response_format"], {"type": "json_object"})
+                return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(expected)}}]})
+
+            with self.subTest(context=context):
+                async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+                    result = await model.predict(client, context, {})
+                self.assertEqual(result.model_dump(), labels)
+                self.assertEqual(getattr(result, "dialogue_act", None), expected.get("dialogue_act"))
+
     async def predict(self, source, body, *, min_confidence=None):
         content = body if isinstance(body, str) else json.dumps(body)
         transport = httpx.MockTransport(lambda request: httpx.Response(200, content=content))
