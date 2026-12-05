@@ -1,7 +1,8 @@
 """Доступность услуг и кнопки подтверждения для приложения."""
 import re
 
-from ..events import message, operator
+from ..dialogue import ONE_SERVICE, SERVICE_NAME
+from ..events import clarification, message, operator
 from .account import number, rubles
 
 
@@ -40,12 +41,13 @@ def matching_service(profile: dict, request: str, question: str, intent: int) ->
         or (action == "activate" and service["id"] == 1740 and alias)
     ]
     if len(services) > 1:
-        return message("Уточните, какую одну услугу нужно изменить.")
+        return clarification(ONE_SERVICE, intent)
     if not services:
         offer = operator(question, intent, "Услуга по запросу не определена в профиле.",
                          ["Доступные услуги"], offer=True)
-        return message("Уточните точное название услуги или размер пакета. Если услуги нет в приложении, поможет оператор.",
-                       [offer])
+        prompt = SERVICE_NAME
+        return clarification(f"{prompt} Если услуги нет в приложении, поможет оператор.",
+                             intent, [offer], pending_question=prompt)
     service = services[0]
     button = service_button(service, action)
     if button is None:

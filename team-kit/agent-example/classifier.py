@@ -105,10 +105,12 @@ async def classify_messages(messages: Mapping[str, str]) -> dict[str, tuple[str,
     slots = asyncio.Semaphore(BATCH_CONCURRENCY)
 
     async def predict_one(record_id: str, text: str) -> tuple[str, str]:
+        context = model_context(text, [])
+        if not context["message"]:
+            return "0", "clarify"
         async with slots:
             for attempt in range(1, BATCH_ATTEMPTS + 1):
                 try:
-                    context = model_context(text, [])
                     route = await asyncio.wait_for(primary.predict(client, context, {}), BATCH_TIMEOUT)
                     return str(route.intent_id), route.decision
                 except httpx.HTTPStatusError as error:

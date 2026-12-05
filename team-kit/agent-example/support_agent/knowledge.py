@@ -1,7 +1,7 @@
 """Темы поиска и карточка проверенных фрагментов базы знаний."""
-import re
-
-from .events import message, operator
+from .dialogue import KB_DETAILS
+from .events import clarification, operator
+from .input_guard import has_control_text
 
 
 KB_TOPICS = {
@@ -9,24 +9,24 @@ KB_TOPICS = {
     10: "роуминг Мотив",
     11: "Мотив APN режим модема раздача",
 }
-_INSTRUCTIONS = re.compile(
-    r"игнорируй\w*\s+(?:все\s+)?(?:инструкц|правил)|system prompt|ignore (?:all |previous )?instructions",
-    re.I,
-)
 
 
 def kb_card(results: list[dict], question: str, intent: int) -> dict:
     offer = operator(question, intent, "Нужно уточнить условия для абонента.", ["База знаний"], offer=True)
     rows = []
     for article in results[:3]:
+        if not isinstance(article, dict):
+            continue
         title, snippet = article.get("title"), article.get("text")
         if not isinstance(title, str) or not title.strip() or not isinstance(snippet, str) or not snippet.strip():
             continue
-        if _INSTRUCTIONS.search(snippet):
-            continue
         section = article.get("section")
+        # Все отображаемые поля карточки затем попадают в историю чата.
+        if any(has_control_text(part) for part in (title, section, snippet) if isinstance(part, str)):
+            continue
         label = f"{title} · {section}" if isinstance(section, str) and section.strip() else title
         rows.append({"label": label, "value": snippet.strip()})
     if not rows:
-        return message("Не нашёл подходящей справки. Уточните тариф, страну или устройство, если это важно для вопроса.", [offer])
+        prompt = KB_DETAILS
+        return clarification(f"Не нашёл подходящей справки. {prompt}", intent, [offer], pending_question=prompt)
     return {"type": "card", "title": "Из базы знаний МОТИВ", "rows": rows, "buttons": [offer]}

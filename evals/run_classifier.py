@@ -45,14 +45,15 @@ def main(argv=None):
         control_ids = {record_id for record_id, (split,) in manifest.items() if split == "control"}
         if not control_ids:
             raise ValueError("Нет контрольных сообщений")
-        reference = load_labels(ROOT / "check_reference" / "control_labels.csv", control_ids)
         if args.control_only:
             messages = {record_id: row for record_id, row in messages.items() if record_id in control_ids}
-        print(f"Размечаю {len(messages)} сообщений. Сверка по {len(reference)} контрольным ID.", flush=True)
+        print(f"Размечаю {len(messages)} сообщений. Сверка по {len(control_ids)} контрольным ID.", flush=True)
         predictions = asyncio.run(classify_messages(
             {record_id: text for record_id, (text,) in messages.items()},
         ))
         write_records(args.output, COLUMNS, predictions)
+        print(f"Прогноз сохранён в {args.output}\n")
+        reference = load_labels(ROOT / "check_reference" / "control_labels.csv", control_ids)
     except ExceptionGroup as error:
         print(f"Прогон остановлен. {error.exceptions[0]}", file=sys.stderr)
         return 1
@@ -60,7 +61,6 @@ def main(argv=None):
         print(str(error), file=sys.stderr)
         return 1
 
-    print(f"Прогноз сохранён в {args.output}\n")
     report(reference, predictions)
     return 0
 

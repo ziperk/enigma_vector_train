@@ -10,6 +10,13 @@ def message(text, buttons=()):
     return {"type": "message", "text": text, "buttons": list(buttons)}
 
 
+def clarification(text, intent, buttons=(), *, pending_question=None):
+    return {
+        **message(text, buttons),
+        "dialogue_state": {"active_intent": intent, "pending_question": pending_question or text},
+    }
+
+
 def operator(question, intent, summary, checked=(), *, offer=False):
     details = {"summary": summary, "question": question, "checked": list(checked), "intent": intent}
     if offer:

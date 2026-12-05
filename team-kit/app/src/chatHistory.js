@@ -1,0 +1,36 @@
+const MAX_USER_MESSAGES = 20;
+const MAX_HISTORY_LENGTH = 200;
+const MAX_TURN_LENGTH = 8000;
+
+export const asHistoryText = (message) => message.text
+  || (message.card ? [message.card.title, ...(message.card.rows || []).map((r) => `${r.label}: ${r.value}`)].filter(Boolean).join('\n') : '');
+
+export function buildRequestHistory(messages) {
+  const turns = [];
+  let userMessages = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.steps || message.error || (message.role !== 'assistant' && message.role !== 'user')) continue;
+    const content = String(asHistoryText(message)).trim();
+    if (!content) continue;
+
+    const turn = {
+      role: message.role,
+      content: content.length <= MAX_TURN_LENGTH ? content : Array.from(content).slice(0, MAX_TURN_LENGTH).join(''),
+    };
+    if (message.role === 'assistant' && message.dialogue_state) turn.dialogue_state = message.dialogue_state;
+    turns.push(turn);
+    if (turn.role === 'user' && ++userMessages === MAX_USER_MESSAGES) break;
+  }
+  turns.reverse();
+  if (turns.length <= MAX_HISTORY_LENGTH) return turns;
+
+  // Keep whole exchanges within the API limit, including the user who prompted the first reply.
+  const recent = turns.slice(-MAX_HISTORY_LENGTH);
+  const firstUser = recent.findIndex((turn) => turn.role === 'user');
+  if (firstUser >= 0) return recent.slice(firstUser);
+
+  // A single user can receive more replies than the entire transport budget.
+  const lastUser = turns.slice(0, -MAX_HISTORY_LENGTH).reverse().find((turn) => turn.role === 'user');
+  return lastUser ? [lastUser, ...recent.slice(1)] : recent;
+}

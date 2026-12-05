@@ -1,6 +1,7 @@
 """Интеграция CLI с пакетным классификатором, без сетевых запросов."""
 
 import io
+import json
 import os
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -34,13 +35,16 @@ class BatchClassificationTests(unittest.TestCase):
                                      LLM_MODEL="jev-latest", FALLBACK_LLM_BASE_URL="https://backup.test/v1",
                                      FALLBACK_LLM_MODEL="backup"))
         self.requests = []
+        self.payloads = []
         self.response = httpx.Response(200, json={"answers": {
             key: {"type": "choice", "choice": value, "confidence": 0.1}
-            for key, value in (("topic", "motif"), ("intent_id", "intent_15"), ("decision", "self"))
+            for key, value in (("topic", "motif"), ("intent_id", "money_balance"), ("decision", "self"),
+                               ("authority", "ordinary"), ("number_use", "undisclosed"), ("connection_target", "other"))
         }})
 
         def respond(request):
             self.requests.append(str(request.url))
+            self.payloads.append(json.loads(request.content))
             return self.response
 
         client = httpx.AsyncClient
@@ -56,6 +60,19 @@ class BatchClassificationTests(unittest.TestCase):
         self.assertIn("0/1 (0.00%)", out.getvalue())
         self.assertIn("1/1 (100.00%)", out.getvalue())
         self.assertRegex(out.getvalue(), r"control\s+13,self\s+15,self")
+
+    def test_reference_is_opened_only_after_blind_predictions_are_saved(self):
+        load_reference = run_classifier.load_labels
+
+        def verify_order(*args):
+            self.assertEqual(set(load_csv(self.output, COLUMNS)), {"open", "control"})
+            return load_reference(*args)
+
+        with patch.object(run_classifier, "load_labels", side_effect=verify_order), redirect_stdout(io.StringIO()):
+            self.assertEqual(run_classifier.main([str(self.output)]), 0)
+        self.assertCountEqual([row["state"] for row in self.payloads],
+                              [{"message": "Баланс", "history": []}, {"message": "Мой тариф", "history": []}])
+        self.assertEqual(self.payloads[0]["questions"], self.payloads[1]["questions"])
 
     def test_primary_failure_stops_batch_without_output(self):
         import httpx

@@ -8,6 +8,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from support_agent.chat import handle
+from support_agent.dialogue import DialogueState
 
 app = FastAPI(title="Агент поддержки МОТИВ")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
@@ -15,14 +16,22 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 
 class Turn(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
-    role: Literal["user", "assistant"]
     content: str = Field(min_length=1, max_length=8000)
+
+
+class UserTurn(Turn):
+    role: Literal["user"]
+
+
+class AssistantTurn(Turn):
+    role: Literal["assistant"]
+    dialogue_state: DialogueState | None = None
 
 
 class ChatIn(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     message: str = Field(min_length=1, max_length=4000)
-    history: list[Turn] = Field(default_factory=list, max_length=200)
+    history: list[UserTurn | AssistantTurn] = Field(default_factory=list, max_length=200)
 
 
 @app.post("/chat")

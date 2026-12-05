@@ -8,6 +8,7 @@
 //       POST <AGENT_URL>
 //       Authorization: Bearer <токен абонента со стенда>
 //       { "message": "текст абонента", "history": [{role, content}, ...] }
+//     Если агент прислал dialogue_state в ответе, приложение вернёт это поле у той же реплики ассистента в history.
 //     Ответ — поток SSE (Content-Type: text/event-stream, строки `data: {событие}`)
 //     или обычный JSON { "events": [ {событие}, ... ] }.
 //     Токен абонента ваш бэкенд передаёт стенду как есть: так агент видит только этого абонента.
@@ -37,7 +38,7 @@ const AGENT_URL = process.env.REACT_APP_AGENT_URL || '';
 
 /**
  * Обработать сообщение абонента. Асинхронный генератор событий (см. выше).
- * @param {{message: string, history: Array<{role: string, content: string}>, token: string}} ctx
+ * @param {{message: string, history: Array<{role: string, content: string, dialogue_state?: {active_intent: number, pending_question?: string|null}}>, token: string}} ctx
  */
 export async function* runAgent(ctx) {
   if (AGENT_URL) {

@@ -7,7 +7,11 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from .classification_prompt import CHAT_RESPONSE_FORMAT, CRITERIA, HISTORY_RULES, RULES, Classification
+from .classification_prompt import (
+    CHAT_RESPONSE_FORMAT, CONTEXTUAL_CRITERIA, CONTEXTUAL_RESPONSE_FORMAT, CONTEXTUAL_RULES,
+    CRITERIA, HISTORY_RULES, JEV_CHECKS, JEV_GOALS, JEV_QUESTIONS, RULES, TRUST_RULES,
+    Classification, ContextualClassification,
+)
 
 
 logger = logging.getLogger("uvicorn.error")
@@ -17,25 +21,85 @@ class LowConfidence(ValueError):
     """Оценка Jev ниже порога для метки, определяющей маршрут чата."""
 
 
-def _jev_route(answers: dict, min_confidence: float | None) -> Classification:
+def _unique_keys(pairs: list[tuple]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Повтор поля в ответе модели")
+        result[key] = value
+    return result
+
+
+def _chat_route(data: dict, schema: type[Classification]) -> Classification:
+    choices = data.get("choices")
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        raise ValueError("Ожидался один результат классификации")
+    choice = choices[0]
+    reply = choice.get("message")
+    if choice.get("finish_reason", "stop") != "stop" or not isinstance(reply, dict):
+        raise ValueError("Модель не завершила ответ с классификацией")
+    if (reply.get("role", "assistant") != "assistant" or reply.get("refusal") not in (None, "")
+            or reply.get("tool_calls") not in (None, []) or reply.get("function_call") is not None):
+        raise ValueError("Ожидался текстовый ответ ассистента с классификацией")
+    content = reply.get("content")
+    if not isinstance(content, str):
+        raise ValueError("Классификация должна быть закодирована в строке JSON")
+    return schema.model_validate(json.loads(content, object_pairs_hook=_unique_keys))
+
+
+def _jev_route(answers: dict, criteria: dict, schema: type[Classification],
+               min_confidence: float | None) -> Classification:
+    if not isinstance(answers, dict) or answers.keys() != criteria.keys():
+        raise ValueError("Набор ответов Jev не совпадает с заданными вопросами")
     labels = {}
-    for field_name, choices in CRITERIA.items():
+    for field_name, choices in criteria.items():
         answer = answers[field_name]
-        if answer["type"] != "choice" or answer["choice"] not in choices:
+        if not isinstance(answer, dict) or answer.get("type") != "choice":
+            raise ValueError("Ожидался структурированный выбор Jev")
+        selected = answer.get("choice")
+        if not isinstance(selected, str) or selected not in choices:
             raise ValueError("Некорректная метка Jev")
-        labels[field_name] = answer["choice"]
-    labels["intent_id"] = int(labels["intent_id"].removeprefix("intent_"))
-    route = Classification.model_validate(labels)
+        score = answer.get("confidence")
+        if score is not None and (type(score) not in (int, float) or not 0 <= score <= 1):
+            raise ValueError("Некорректная оценка уверенности Jev")
+        labels[field_name] = selected
+    number_use = labels.pop("number_use")
+    authority = labels.pop("authority")
+    connection_target = labels.pop("connection_target")
+    intent, decision, _ = JEV_GOALS[labels["intent_id"]]
+    decision_field = "intent_id" if decision is not None else "decision"
+    # Дополнительные вопросы оцениваются параллельно. Используем их ответы
+    # только в тех сценариях, для которых это различие меняет маршрут.
+    target_intent = {"device_function": 11, "account_option": 14}.get(connection_target)
+    target_changed = intent in (11, 14) and target_intent is not None and intent != target_intent
+    if target_changed:
+        intent = target_intent
+    if intent in (4, 5, 6) and authority == "manual":
+        decision, decision_field = "handoff", "authority"
+    elif intent == 6 and decision != "handoff":
+        if number_use == "retire":
+            decision, decision_field = "handoff", "number_use"
+        elif number_use in ("preserve", "inquire") and decision != "self":
+            decision, decision_field = "self", "number_use"
+    labels["intent_id"] = intent
+    if decision is not None:
+        labels["decision"] = decision
+    route = schema.model_validate(labels)
     if min_confidence is not None:
-        _check_confidence(route, answers, min_confidence)
+        _check_confidence(route, answers, min_confidence, decision_field, target_changed)
     return route
 
 
-def _check_confidence(route: Classification, answers: dict, threshold: float) -> None:
+def _check_confidence(route: Classification, answers: dict, threshold: float, decision_field: str,
+                      target_changed: bool) -> None:
     fields = ["topic"]
+    if isinstance(route, ContextualClassification):
+        fields.append("dialogue_act")
     if route.topic == "motif":
-        fields.append("decision")
-        if route.decision != "clarify":
+        fields.append(decision_field)
+        if target_changed:
+            fields.append("connection_target")
+        if decision_field != "intent_id" and route.decision != "clarify":
             fields.append("intent_id")
     for field_name in fields:
         score = answers[field_name].get("confidence")
@@ -66,31 +130,53 @@ class ModelProvider:
 
     async def predict(self, client: httpx.AsyncClient, context: dict, usage: dict,
                       *, min_confidence: float | None = None) -> Classification:
-        rules = RULES + HISTORY_RULES if context.get("history") else RULES
+        history_rules = HISTORY_RULES if context.get("history") else ""
+        if "dialogue_state" in context:
+            history_rules += CONTEXTUAL_RULES
+            criteria, schema, response_format = CONTEXTUAL_CRITERIA, ContextualClassification, CONTEXTUAL_RESPONSE_FORMAT
+        else:
+            criteria, schema, response_format = CRITERIA, Classification, CHAT_RESPONSE_FORMAT
         if self.source == "jev":
+            criteria = {**criteria, **JEV_CHECKS}
             questions = {
-                name: {"type": "choice", "instructions": rules, "criteria": choices}
-                for name, choices in CRITERIA.items()
+                name: {"type": "choice", "instructions": " ".join((JEV_QUESTIONS[name], TRUST_RULES, history_rules)).strip(),
+                       "criteria": choices}
+                for name, choices in criteria.items()
             }
             body = {"model": self.model, "state": context, "questions": questions}
             data = await self._post(client, "systemone", body, usage)
-            return _jev_route(data["answers"], min_confidence)
+            route = _jev_route(data["answers"], criteria, schema, min_confidence)
+        else:
+            body = {"model": self.model, "temperature": 0, "messages": [
+                {"role": "system", "content": RULES + history_rules + response_format},
+                {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
+            ]}
+            data = await self._post(client, "chat/completions", body, usage,
+                                    retry_connect="dialogue_state" in context)
+            route = _chat_route(data, schema)
+        if (isinstance(route, ContextualClassification) and route.dialogue_act == "new_request"
+                and route.topic != "motif" and route.intent_id != 0):
+            raise ValueError("Новая тема вне услуг МОТИВ несовместима с классом услуги")
+        return route
 
-        body = {"model": self.model, "temperature": 0, "messages": [
-            {"role": "system", "content": rules + CHAT_RESPONSE_FORMAT},
-            {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
-        ]}
-        data = await self._post(client, "chat/completions", body, usage)
-        return Classification.model_validate_json(data["choices"][0]["message"]["content"])
-
-    async def _post(self, client: httpx.AsyncClient, path: str, body: dict, usage: dict) -> dict:
+    async def _post(self, client: httpx.AsyncClient, path: str, body: dict, usage: dict,
+                    *, retry_connect: bool = False) -> dict:
         if not self.base_url or not self.model:
             raise ValueError("Модель не настроена")
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-        response = await client.post(f"{self.base_url}/{path}", headers=headers, json=body)
+        url = f"{self.base_url}/{path}"
+        try:
+            response = await client.post(url, headers=headers, json=body)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            if not retry_connect:
+                raise
+            # Соединение не установлено. Общий дедлайн снаружи охватывает обе попытки.
+            response = await client.post(url, headers=headers, json=body)
         response.raise_for_status()
-        data = response.json()
-        if isinstance(data, dict) and isinstance(data.get("usage"), dict):
+        data = response.json(object_pairs_hook=_unique_keys)
+        if not isinstance(data, dict) or data.get("error") is not None:
+            raise ValueError("Некорректный ответ провайдера")
+        if isinstance(data.get("usage"), dict):
             for name in ("prompt_tokens", "completion_tokens", "cost"):
                 value = data["usage"].get(name)
                 if type(value) in (int, float) and 0 <= value < 1e15:
