@@ -301,3 +301,19 @@ class ChatTests(unittest.TestCase):
         ]})
         self.assertEqual(response.status_code, 422)
         self.assertEqual(self.calls, [])
+
+    def test_number_block_context(self):
+        for question, decision, event_type, expected in (
+            ("Украли телефон, заблокируйте номер", "self", "message", "личный кабинет МОТИВ"),
+            ("Нашла телефон, разблокируйте номер", "self", "message", "телефон нашёлся"),
+            ("Блокировка номера", "clarify", "message", "Почему нужна блокировка"),
+            ("Как заблокировать номер? Он мне не нужен", "handoff", "handoff", "Уточните причину отказа"),
+        ):
+            with self.subTest(question=question):
+                self.calls.clear()
+                self.route = ("motif", "intent_6", decision)
+                event = self.ask(question)
+                self.assertEqual(event["type"], event_type)
+                self.assertEqual(event["classification"], {"topic": "motif", "intent_id": 6, "decision": decision})
+                self.assertIn(expected, event["summary" if event_type == "handoff" else "text"])
+                self.assertEqual(self.calls, ["/v1/systemone"])

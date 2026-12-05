@@ -7,7 +7,7 @@ from decimal import Decimal, DecimalException, ROUND_CEILING
 
 import httpx
 
-from classifier import classify
+from classifier import classify, model_context
 
 STAND_URL = os.getenv("STAND_URL", "http://localhost:8080").rstrip("/")
 LOGIN = {"type": "error", "text": "Войдите в приложение заново."}
@@ -243,20 +243,6 @@ def kb_card(results, question, intent):
 
 # Для выбора этих сценариев модели не нужны номера, коды и денежные суммы.
 PHONE = re.compile(r"(?<!\d)(?:[78][\s().-]*)?9(?:[\s().-]*\d){9}(?!\d)")
-SECRET = re.compile(r"(?i)bearer\s+\S+|[\w.-]+@[\w.-]+|[a-z0-9_.=-]{24,}|\d(?:[\s().-]*\d)*")
-
-
-def model_context(request: str, history: list[dict[str, str]], bearer: str) -> dict:
-    def clean(value: str) -> str:
-        return SECRET.sub("[скрыто]", value.replace(bearer, "[скрыто]"))
-
-    return {
-        "message": clean(request),
-        "history": [
-            {"role": turn["role"], "content": clean(turn["content"])[-1000:]}
-            for turn in history[-8:]
-        ],
-    }
 
 
 def balance_card(profile: dict) -> dict:
@@ -358,18 +344,26 @@ async def handle(request: str, history: list[dict[str, str]], authorization: str
             yield CLARIFY
             return
 
+        classification = route.model_dump()
+
+        def classified(event):
+            return {**event, "classification": classification}
+
         intent = route.intent_id
         if route.topic == "off_topic":
-            yield message("Я помогаю с услугами МОТИВ. Могу проверить счёт, услуги или помочь с настройками связи.")
+            yield classified(message("Я помогаю с услугами МОТИВ. Могу проверить счёт, услуги или помочь с настройками связи."))
+            return
+        if route.topic == "motif" and intent == 6 and route.decision == "clarify":
+            yield classified(message("Почему нужна блокировка номера? Телефон потерян, украден или номер вам больше не нужен?"))
             return
         if route.topic == "unclear" or route.decision == "clarify":
-            yield CLARIFY
+            yield classified(CLARIFY)
             return
         previous = next((turn["content"] for turn in reversed(history[-8:]) if turn["role"] == "user"), "")
         refers_to_previous = re.search(r"\b(?:этот|этого|этом|тот же|того же|по нему|на нём)\b", request, re.I)
         if PHONE.search(request) or (refers_to_previous and PHONE.search(previous)):
             # Профиль выбирается только по токену. Уточняем, если номер указан явно.
-            yield message("Могу проверить только ваш счёт. Повторите вопрос без номера.")
+            yield classified(message("Могу проверить только ваш счёт. Повторите вопрос без номера."))
             return
 
         refund = intent in (4, 5) and re.match(
@@ -379,25 +373,34 @@ async def handle(request: str, history: list[dict[str, str]], authorization: str
             request, re.I,
         )
         if refund:
-            yield operator(question, intent, "Абонент просит проверить возврат средств.")
+            yield classified(operator(question, intent, "Абонент просит проверить возврат средств."))
             return
         if route.decision == "handoff":
-            # Одной метки модели недостаточно для создания обращения.
-            yield message("Передать вопрос оператору?", [
+            if intent == 6 and re.search(
+                r"\b(?:не\s+нуж(?:ен|на|но|ны)|отказаться\s+от\s+номера|расторгнуть\s+договор)\b",
+                request, re.I,
+            ):
+                yield classified(operator(question, intent, "Уточните причину отказа от номера и обсудите условия обслуживания."))
+                return
+            yield classified(message("Передать вопрос оператору?", [
                 operator(question, intent, "Абонент запросил помощь оператора.", offer=True)
-            ])
+            ]))
             return
         if intent == 0:
-            yield CLARIFY
+            yield classified(CLARIFY)
             return
         if intent == 3:
-            yield message("Включите и выключите авиарежим, затем проверьте, видит ли телефон SIM. "
+            yield classified(message("Включите и выключите авиарежим, затем проверьте, видит ли телефон SIM. "
                           "Если связи всё ещё нет, укажите, работают ли входящие и исходящие звонки.",
-                          [operator(question, intent, "Абонент сообщает, что нет связи.", offer=True)])
+                          [operator(question, intent, "Абонент сообщает, что нет связи.", offer=True)]))
             return
         if intent == 6:
-            yield message("Проверить статус номера или изменить блокировку поможет оператор после проверки личности.",
-                          [operator(question, intent, "Вопрос о статусе или блокировке номера.", offer=True)])
+            yield classified(message(
+                "При потере или краже телефона временно заблокируйте номер через "
+                "[личный кабинет МОТИВ](https://info.motivtelecom.ru/). "
+                "Если телефон нашёлся, запросите снятие временной блокировки "
+                "через официальный канал МОТИВ и подтвердите, что номер принадлежит вам."
+            ))
             return
 
         in_kb = intent in KB_TOPICS
@@ -430,5 +433,4 @@ async def handle(request: str, history: list[dict[str, str]], authorization: str
         except (TimeoutError, httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError, AttributeError, DecimalException):
             yield {"type": "error", "text": "База знаний сейчас недоступна."} if in_kb else PROFILE_ERROR
         else:
-            yield event
-
+            yield classified(event)

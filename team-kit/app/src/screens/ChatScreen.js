@@ -94,7 +94,7 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
           }
         } else if (ev.type === 'message') {
           closeSteps();
-          push({ role: 'assistant', text: ev.text, buttons: ev.buttons });
+          push({ role: 'assistant', text: ev.text, buttons: ev.buttons, classification: ev.classification });
         } else if (ev.type === 'card') {
           closeSteps();
           push({ role: 'assistant', card: { title: ev.title, rows: ev.rows || [] }, buttons: ev.buttons });
@@ -200,6 +200,11 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
                     ))}
                   </div>
                 ) : formatText(m.text)}
+                {m.classification && (
+                  <div><small>
+                    topic={m.classification.topic} · intent_id={m.classification.intent_id} · decision={m.classification.decision}
+                  </small></div>
+                )}
                 {m.buttons && m.buttons.length > 0 && (
                   <div className="msg-actions-row">
                     {m.buttons.map((b, i) => (
