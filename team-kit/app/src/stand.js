@@ -69,18 +69,20 @@ export function loadChat() {
   try {
     const chat = JSON.parse(window.sessionStorage.getItem(CHAT_KEY));
     if (chat?.subscriber !== session.msisdn || !Array.isArray(chat.messages)) return null;
-    return { messages: redactStoredMessages(chat.messages, chatSecrets()), persona: chat.persona === 'operator' ? 'operator' : 'assistant' };
+    const persona = chat.persona === 'operator' ? 'operator' : 'assistant';
+    const usedActions = Array.isArray(chat.usedActions) ? chat.usedActions : persona === 'operator' ? ['handoff'] : [];
+    return { messages: redactStoredMessages(chat.messages, chatSecrets()), persona, usedActions };
   } catch {
     return null;
   }
 }
 
-export function saveChat(messages, persona) {
+export function saveChat(messages, persona, usedActions) {
   if (!session?.msisdn) return;
   try {
-    if (messages.length === 0) window.sessionStorage.removeItem(CHAT_KEY);
+    if (messages.length === 0 && usedActions.length === 0) window.sessionStorage.removeItem(CHAT_KEY);
     else window.sessionStorage.setItem(CHAT_KEY, JSON.stringify({
-      subscriber: session.msisdn, messages: redactStoredMessages(messages, chatSecrets()), persona,
+      subscriber: session.msisdn, messages: redactStoredMessages(messages, chatSecrets()), persona, usedActions,
     }));
   } catch { /* хранилище недоступно — история остаётся в памяти */ }
 }
