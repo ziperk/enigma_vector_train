@@ -16,6 +16,9 @@ services:
     build: ./agent-example
     environment:
       STAND_URL: ${STAND_URL}
+      JEV_BASE_URL: ${JEV_BASE_URL:-}
+      JEV_API_KEY: ${JEV_API_KEY:-}
+      JEV_MODEL: ${JEV_MODEL:-jev-latest}
       # Ваша модель (организаторы модель не выдают) — задаётся в .env
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}

@@ -1,13 +1,6 @@
-"""Пример бэкенда агента: показывает протокол «приложение ↔ агент ↔ стенд». Кейс НЕ решает.
-
-    POST /chat  {message, history}  Authorization: Bearer <токен абонента>  →  SSE-поток событий
-    POST /chat/proactive            (необязательно) подсказка на главном экране
-
-Замените handle() своей логикой: классификатор намерений, правила диагностики, LLM и т. д.
-Токен абонента пробрасывается на стенд как есть — агент видит только этого абонента.
-Модель — ваша: любая с OpenAI-совместимым интерфейсом (LLM_BASE_URL, LLM_API_KEY, LLM_MODEL в .env).
-"""
+"""SSE-бэкенд локального чата МОТИВ с классификацией через Jev."""
 import json
+import logging
 import os
 
 import httpx
@@ -15,6 +8,13 @@ from fastapi import FastAPI, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+
+from jev import classify
+
+JEV_BASE_URL = os.getenv("JEV_BASE_URL", "").rstrip("/")
+JEV_API_KEY = os.getenv("JEV_API_KEY", "")
+JEV_MODEL = os.getenv("JEV_MODEL", "jev-latest")
+LOGGER = logging.getLogger(__name__)
 
 STAND_URL = os.getenv("STAND_URL", "http://localhost:8080").rstrip("/")
 # Модель — ваша, любая с OpenAI-совместимым интерфейсом (организаторы модель не выдают).
@@ -43,8 +43,34 @@ async def stand(method: str, path: str, token: str, **kw) -> dict:
         return r.json()
 
 
+async def handle_jev(msg: ChatIn):
+    yield {"type": "status", "label": "Определяю тему обращения…"}
+    try:
+        classification = await classify(JEV_BASE_URL, JEV_API_KEY, JEV_MODEL, msg.message, msg.history)
+    except (TimeoutError, httpx.HTTPError, ValueError) as exc:
+        status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+        LOGGER.warning("Jev classification failed: %s (HTTP status: %s)", type(exc).__name__, status)
+        yield {"type": "message", "text": "Уточните, пожалуйста, с каким вопросом по услугам МОТИВ помочь?"}
+        return
+
+    if classification["topic"] == "off_topic":
+        reply = "Я помогаю с мобильной связью и услугами МОТИВ. Есть вопрос по этим темам?"
+    elif classification["topic"] == "unclear" or classification["decision"] == "clarify":
+        reply = "Уточните, пожалуйста, с каким вопросом по услугам МОТИВ помочь?"
+    elif classification["decision"] == "handoff":
+        reply = "Для решения этого вопроса нужна помощь оператора."
+    else:
+        reply = "Я определил тему обращения. В этой версии чата доступна классификация запроса."
+
+    yield {"type": "message", "text": reply, "classification": classification}
+
+
 async def handle(msg: ChatIn, token: str):
-    """Асинхронный генератор событий. Здесь будет ваш агент."""
+    if JEV_BASE_URL:
+        async for event in handle_jev(msg):
+            yield event
+        return
+
     yield {"type": "status", "label": "Получаю данные абонента…"}
     profile = await stand("GET", "/profile", token)
     yield {"type": "status", "label": "Ищу в базе знаний…"}
