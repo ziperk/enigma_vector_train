@@ -7,6 +7,19 @@ from .account import number, resources_card, rubles
 
 PROMISED_PAYMENT = re.compile(r"\b(?:обещанн\w*|отложенн?\w*|доверительн\w*) плат[её]ж\w*\b", re.I)
 ACTIVATE_PAYMENT = re.compile(r"\b(?:взять|подключ\w*|нуж\w*|оформ\w*|получ\w*)\b", re.I)
+_SERVICE_STATUS = r"(?:подключ[её]н[ао]?|актив(?:ен|на|но))"
+_SERVICE_OWNER = r"(?:у меня|на мо[её]м номере)"
+_STATUS_REQUESTS = tuple(re.compile(pattern, re.I) for pattern in (
+    rf"{_SERVICE_STATUS} ли (?:{_SERVICE_OWNER} )?(?P<name>.+?)(?: {_SERVICE_OWNER})?",
+    rf"{_SERVICE_OWNER} {_SERVICE_STATUS} (?P<name>.+)",
+    rf"(?:есть ли (?:{_SERVICE_OWNER} )?|{_SERVICE_OWNER} есть )(?P<name>(?:услуга|подписка|пакет) .+)",
+    r"(?:статус (?:услуги|подписки|пакета)) (?P<name>.+)",
+))
+_STATUS_QUESTION = re.compile(
+    rf"(?:{_SERVICE_OWNER} )?(?P<name>.+?) (?:{_SERVICE_OWNER} )?{_SERVICE_STATUS}(?: {_SERVICE_OWNER})?\?",
+    re.I,
+)
+_PRESENCE_QUESTION = re.compile(rf"(?:есть ли {_SERVICE_OWNER}|{_SERVICE_OWNER} есть) (?P<name>.+)", re.I)
 
 
 def requests_promised_payment(text: str) -> bool:
@@ -39,6 +52,29 @@ def _words(text: str) -> str:
     return " " + " ".join(words) + " "
 
 
+def service_status_name(request: str, *, allow_presence: bool = False) -> str | None:
+    """Выделить название из вопроса о текущем статусе услуги."""
+    text = " ".join(request.split())
+    text = re.sub(r"^(?:(?:пожалуйста|подскажи(?:те)?|проверь(?:те)?|хочу узнать|узнать)[, ]+)+",
+                  "", text, flags=re.I)
+    if re.match(r"^(?:как(?:ие|ая|ой)|что|сколько)\b", text, re.I):
+        return None
+    match = _STATUS_QUESTION.fullmatch(text)
+    if match is None:
+        clean = text.rstrip(" .?!")
+        for pattern in _STATUS_REQUESTS:
+            if match := pattern.fullmatch(clean):
+                break
+        if match is None and allow_presence:
+            match = _PRESENCE_QUESTION.fullmatch(clean)
+    if match is None:
+        return None
+    name = match["name"].strip(" «»\"'?.!")
+    if re.search(r"\bне$", name, re.I) or _words(name).strip() in ("", "услуга", "подписка", "пакет"):
+        return None
+    return name
+
+
 def activation_catalogue(services: list[dict], question: str) -> dict:
     rows, buttons = [], {}
     for service in services:
@@ -66,8 +102,37 @@ def connected_services(profile: dict, catalogue: list[dict]) -> dict[int, dict]:
     return connected
 
 
+def _service_name_key(name: str) -> str:
+    return re.sub(r"^(?:услуга|услуги|услугу|подписка|подписки|подписку|пакет|пакета|пакету) ",
+                  "", _words(name).strip())
+
+
+def _service_status_card(profile: dict, name: str, catalogue: list[dict]) -> dict:
+    billed = connected_services(profile, [])
+    wanted = _service_name_key(name)
+    matches = {service["id"]: service for service in [*catalogue, *billed.values()]
+               if _service_name_key(service["name"]) == wanted}
+    if not matches:
+        return message("Не удалось подтвердить статус этой услуги по профилю. Проверьте её название в приложении.")
+    if len(matches) > 1:
+        return message("В профиле несколько услуг с таким названием. Уточните, какую услугу нужно проверить.")
+    service_id, service = next(iter(matches.items()))
+    statuses = {item["is_active"] for item in catalogue
+                if item["id"] == service_id and type(item.get("is_active")) is bool}
+    if service_id in billed:
+        statuses.add(True)
+    if len(statuses) != 1:
+        return message("Не удалось однозначно определить статус этой услуги по профилю.")
+    return {"type": "card", "title": "Статус услуги", "rows": [
+        {"label": service["name"], "value": "Подключено" if True in statuses else "Не подключено"},
+    ]}
+
+
 def connected_services_card(profile: dict, request: str) -> dict:
-    connected = connected_services(profile, available(profile))
+    catalogue = available(profile)
+    if name := service_status_name(request, allow_presence=True):
+        return _service_status_card(profile, name, catalogue)
+    connected = connected_services(profile, catalogue)
     rows = [{"label": service["name"], "value": "Подключено"} for service in connected.values()]
     title = "Ваши подключённые услуги"
     if re.search(r"\bпакет(?:ы|ов|ам|ами|ах)?\b", request, re.I):
