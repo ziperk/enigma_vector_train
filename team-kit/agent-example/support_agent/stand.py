@@ -91,7 +91,7 @@ async def lookup(
                         cached = []
                     if cached:
                         logger.info("kb source=cache intent=%d ms=%.1f", intent, (monotonic() - started) * 1000)
-                        return kb_card(cached, question, intent)
+                        return kb_card(cached, question, intent, query=query)
                 params = {"q": f"{KB_TOPICS[intent]} {query}"[:500], "limit": 5}
             response = await client.get(f"{STAND_URL}{path}", headers=headers, params=params)
         response.raise_for_status()
@@ -104,7 +104,7 @@ async def lookup(
             if sources and scope is not None and background is not None:
                 background.add_task(index_after_response, kb_index, scope, intent, query, sources, generation)
             logger.info("kb source=stand intent=%d ms=%.1f", intent, (monotonic() - started) * 1000)
-            return kb_card(sources, question, intent)
+            return kb_card(sources, question, intent, query=query)
         return profile_event(intent, response.json(parse_float=Decimal), request, question)
     except httpx.HTTPStatusError as exc:
         logger.warning("stand path=%s http_status=%s", path, exc.response.status_code)
