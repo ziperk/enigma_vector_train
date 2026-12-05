@@ -1,0 +1,23 @@
+# Запуск одной командой: cp .env.example .env  (впишите доступ команды)  &&  docker compose up --build
+# Приложение: http://localhost:3000   Пример агента: http://localhost:8000/docs
+services:
+  app:
+    build:
+      context: ./app
+      args:
+        REACT_APP_STAND_URL: ${STAND_URL}
+        REACT_APP_CLIENT_ID: ${CLIENT_ID}
+        REACT_APP_CLIENT_SECRET: ${CLIENT_SECRET}
+        # Адрес агента так, как его видит БРАУЗЕР (не имя сервиса в docker-сети)
+        REACT_APP_AGENT_URL: ${AGENT_PUBLIC_URL:-http://localhost:8000/chat}
+    ports: ["3000:80"]
+
+  agent:   # замените своим агентом
+    build: ./agent-example
+    environment:
+      STAND_URL: ${STAND_URL}
+      # Ваша модель (организаторы модель не выдают) — задаётся в .env
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+    ports: ["8000:8000"]
