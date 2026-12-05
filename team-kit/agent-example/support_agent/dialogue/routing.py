@@ -2,25 +2,17 @@
 
 import re
 from dataclasses import dataclass
-from decimal import Decimal
 
 from ..classification.prompts import Classification, last_user_message
 from ..input_guard import HIDDEN_PHONE, PHONE, SubscriberMessage
-from ..responses.events import CLARIFY, clarification, message, operator
+from ..tools.catalog import TOP_UP_REQUEST
 from ..subscriber.operations import LAST_PAYMENT_REQUEST, SHORT_CHARGE
 from ..subscriber.services import requests_promised_payment, service_status_name
 from .planning import selected_read_topic
-from .state import (BLOCK_DETAILS, BLOCK_OPTIONS, BLOCK_REASON, CALLS, CONNECTED_SERVICES_INTENT, NO_NUMBER,
-                    OPERATOR_OFFER, TOPIC_QUESTIONS, TOP_UP_INTENT)
+from .state import (BLOCK_OPTIONS, BLOCK_REASON, CONNECTED_SERVICES_INTENT, TOP_UP_INTENT)
 
 
 PREVIOUS_NUMBER = re.compile(r"\b(?:этот|этого|этом|тот же|того же|по нему|на нём)\b", re.I)
-REFUND = re.compile(
-    r"^(?:пожалуйста[, ]+)?(?:верните|верни|прошу вернуть|хочу вернуть|"
-    r"требую возврата|оформите возврат)\s+"
-    r"(?:(?:мне|мои|ошибочный|списанные)\s+)*(?:деньги|денег|средств\w*|плат[её]ж\w*|списанное)\b",
-    re.I,
-)
 END_SERVICE = re.compile(
     r"(?:я )?(?:(?:ухожу|хочу уйти|решил[а]? уйти) (?:от вас|из мотива|к другому оператору)"
     r"|(?:хочу |решил[а]? )(?:отказаться от (?:своего )?номера|расторгнуть договор(?: с вами)?)"
@@ -74,14 +66,7 @@ CONNECTED_SERVICES_REQUEST = re.compile(
     r"[ .!?]*",
     re.I,
 )
-TOP_UP_REQUEST = re.compile(
-    r"(?:(?:пожалуйста|подскажите)[, ]+)*"
-    r"(?:(?:как |хочу |нужно |можно )?пополни(?:ть|те)? (?:мой )?(?:баланс|сч[её]т)"
-    r"|пополнение (?:баланса|сч[её]та))"
-    r"(?: на (?P<amount>[0-9]{1,5}(?:[.,][0-9]{1,2})?)(?: ?(?:₽|рублей|рубля|рубль|руб\.?))?)?"
-    r"[ .!?]*",
-    re.I,
-)
+
 
 
 def charge_period(request: str, state: dict | None, history: list[dict]) -> str | None:
@@ -178,11 +163,6 @@ def match_explicit_route(subscriber: SubscriberMessage, context: dict, history: 
     return None
 
 
-def offer_operator(question: str, intent: int) -> dict:
-    buttons = [operator(question, intent, "Абонент запросил помощь оператора.", offer=True)]
-    return clarification(OPERATOR_OFFER, intent, buttons) if intent else message(OPERATOR_OFFER, buttons)
-
-
 def refers_to_phone(request: str, history: list[dict], *, has_charge_period: bool = False) -> bool:
     if has_charge_period:
         prefix, separator, question = request.partition(HIDDEN_PHONE)
@@ -191,73 +171,3 @@ def refers_to_phone(request: str, history: list[dict], *, has_charge_period: boo
             return False
     previous = last_user_message(history) if PREVIOUS_NUMBER.search(request) else ""
     return any(HIDDEN_PHONE in text or PHONE.search(text) for text in (request, previous))
-
-
-def direct_reply(route: Classification, request: str, question: str, state: dict | None = None, *,
-                 mentions_phone: bool = False, retiring_number: bool = False) -> dict | None:
-    """Вернуть готовое событие или передать сценарий обработчику стенда.
-
-    Намерение проверяем по тексту обращения после фильтрации. В резюме
-    оператора передаём обезличенный вопрос.
-    """
-    intent = route.intent_id
-    if route.topic == "off_topic":
-        return message("Я помогаю с услугами МОТИВ. Могу проверить счёт, услуги или помочь с настройками связи.")
-    same_topic = state and state["active_intent"] == intent
-    pending = state.get("pending_question") if same_topic else None
-    if route.topic == "motif" and intent and route.decision == "clarify":
-        if pending == OPERATOR_OFFER:
-            return offer_operator(question, intent)
-        if intent in (9, 14) and not mentions_phone:
-            return None
-        prompt = pending or TOPIC_QUESTIONS[intent]
-        if pending == BLOCK_REASON:
-            prompt = BLOCK_OPTIONS
-        elif intent == 6 and same_topic and not pending:
-            prompt = BLOCK_DETAILS
-        return clarification(prompt, intent)
-    if route.decision == "clarify" or (route.topic == "unclear" and route.decision != "handoff"):
-        return CLARIFY
-
-    if mentions_phone:
-        prompt = NO_NUMBER
-        text = f"Могу проверить только ваш счёт. {prompt}"
-        return clarification(text, intent, pending_question=prompt) if intent else message(text)
-    if intent in (4, 5) and REFUND.match(request):
-        return operator(question, intent, "Абонент просит проверить возврат средств.")
-    if route.decision == "handoff":
-        if intent == 6 and retiring_number:
-            return operator(question, intent, "Уточните причину отказа от номера и обсудите условия обслуживания.")
-        return operator(question, intent, "Абоненту нужна помощь оператора.")
-
-    if intent == 0:
-        return CLARIFY
-    if intent == TOP_UP_INTENT:
-        button = {"kind": "topup", "label": "Пополнить баланс"}
-        match = TOP_UP_REQUEST.fullmatch(" ".join(request.split()))
-        if match and (amount_text := match["amount"]):
-            amount = Decimal(amount_text.replace(",", "."))
-            if 1 <= amount <= 15000:
-                button["amount"] = float(amount)
-        return message("Откройте форму пополнения и подтвердите сумму перед переходом к оплате.", [button])
-    if intent == 3:
-        if pending == CALLS:
-            return message(
-                "Если проблема со звонками сохраняется, оператор может проверить связь по вашему номеру.",
-                [operator(question, intent, "Абонент уточнил, какие звонки не работают.", offer=True)],
-            )
-        prompt = CALLS
-        return clarification(
-            f"Включите и выключите авиарежим, затем проверьте, видит ли телефон SIM. {prompt}",
-            intent,
-            [operator(question, intent, "Абонент сообщает, что нет связи.", offer=True)],
-            pending_question=prompt,
-        )
-    if intent == 6:
-        return message(
-            "При потере или краже телефона временно заблокируйте номер через "
-            "[личный кабинет МОТИВ](https://info.motivtelecom.ru/). "
-            "Если телефон нашёлся, запросите снятие временной блокировки "
-            "через официальный канал МОТИВ и подтвердите, что номер принадлежит вам."
-        )
-    return None

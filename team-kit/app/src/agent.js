@@ -34,6 +34,8 @@
 //   { "kind": "handoff", "label": "Позвать оператора", "summary": "…" }
 // ============================================================================
 
+import { flushAgentProfileUpdates } from './stand';
+
 const AGENT_URL = process.env.REACT_APP_AGENT_URL || '';
 
 /**
@@ -69,6 +71,7 @@ export async function proactiveHint({ token, signal }) {
 
 // --- удалённый агент: SSE или JSON ---
 async function* remoteAgent({ message, history, token, signal }) {
+  await flushAgentProfileUpdates(signal);
   const r = await fetch(AGENT_URL, {
     method: 'POST', signal,
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json', Authorization: `Bearer ${token}` },

@@ -33,7 +33,7 @@ class BatchClassification(Classification):
 
 
 class ContextualClassification(Classification):
-    dialogue_act: Literal["followup", "correction", "accept_offer", "ambiguous", "unanswered", "new_request", "close"] = Field(exclude=True)
+    dialogue_act: Literal["followup", "correction", "accept_offer", "ambiguous", "unanswered", "new_request", "reply", "close"] = Field(exclude=True)
     alternative_intent: int | None = Field(default=None, ge=1, le=len(TOPIC_NAMES) - 1, exclude=True)
     reference_turn: int = Field(default=0, ge=0, le=20, exclude=True)
 
@@ -129,6 +129,7 @@ CONTEXTUAL_CRITERIA = {
         "unclear_goal": "Нет конкретной цели или признаков какой-либо задачи.",
     },
     "dialogue_act": {
+        "reply": "Ответить словами по контексту. Абонент здоровается, поясняет свою ситуацию или просит пояснить предыдущий ответ без новой проверки. Например, на вопрос о платеже сообщает дату и сумму. Для запроса свежих данных, поиска в справке, действия или помощи оператора выбери соответствующий маршрут.",
         "followup": "Цель прежняя. Абонент уточняет параметр услуги или отвечает на вопрос по ней. Упоминание параметра не означает, что он неисправен или требует подключения.",
         "correction": "Абонент отвергает трактовку, указывает на пропущенную цель или выбирает одну из предложенных целей. Определи исправленную цель по его словам.",
         "accept_offer": "Абонент соглашается на конкретный следующий шаг, прямо предложенный ассистентом в последней реплике.",

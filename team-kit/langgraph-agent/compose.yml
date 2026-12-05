@@ -1,0 +1,33 @@
+name: motiv-langgraph
+services:
+  app:
+    build:
+      context: ../app
+      args:
+        REACT_APP_STAND_URL: ${STAND_URL:?Set STAND_URL in team-kit/.env}
+        REACT_APP_CLIENT_ID: ${CLIENT_ID:?Set CLIENT_ID in team-kit/.env}
+        REACT_APP_CLIENT_SECRET: ${CLIENT_SECRET:?Set CLIENT_SECRET in team-kit/.env}
+        REACT_APP_AGENT_URL: ${LANGGRAPH_AGENT_PUBLIC_URL:-http://localhost:${LANGGRAPH_AGENT_PORT:-8001}/chat}
+        REACT_APP_AGENT_PROFILE_CACHE: "1"
+    depends_on:
+      agent:
+        condition: service_healthy
+    ports: ["${LANGGRAPH_APP_PORT:-3001}:80"]
+  agent:
+    build: .
+    environment:
+      STAND_URL: ${STAND_URL:?Set STAND_URL in team-kit/.env}
+      JEV_BASE_URL: ${JEV_BASE_URL:?Set JEV_BASE_URL in team-kit/.env}
+      JEV_API_KEY: ${JEV_API_KEY:?Set JEV_API_KEY in team-kit/.env}
+      JEV_MODEL: ${JEV_MODEL:-jev-latest}
+      JEV_SAFE_THRESHOLD: ${JEV_SAFE_THRESHOLD:-0.85}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:?Set DEEPSEEK_API_KEY in team-kit/.env}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
+    ports: ["${LANGGRAPH_AGENT_PORT:-8001}:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      start_period: 10s
+      retries: 5

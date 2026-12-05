@@ -35,7 +35,7 @@ class ContextualProviderTests(unittest.IsolatedAsyncioTestCase):
                 if dialogue:
                     self.assertEqual(set(payload["questions"]["dialogue_act"]["criteria"]),
                                      {"followup", "correction", "accept_offer", "ambiguous",
-                                      "unanswered", "new_request", "close"})
+                                      "unanswered", "new_request", "reply", "close"})
                 answers = {
                     name: {"type": "choice", "choice": value,
                            "confidence": confidence.get(name, 1) if isinstance(confidence, dict)

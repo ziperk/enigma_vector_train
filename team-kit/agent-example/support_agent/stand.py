@@ -17,7 +17,7 @@ from .input_guard import HIDDEN, bearer_token
 from .knowledge.articles import KB_TOPICS, kb_card, requested_places, validated_articles
 from .knowledge.index import KnowledgeIndex
 from .responses.events import KB_ERROR, LOGIN, PROFILE_ERROR
-from .subscriber import PROFILE_INTENTS, profile_event
+from .tools.catalog import TOOLS, ToolInput
 
 
 STAND_URL = os.getenv("STAND_URL", "http://localhost:8080").rstrip("/")
@@ -35,10 +35,6 @@ async def transfer_to_operator(payload: dict, authorization: str) -> tuple[int, 
     if response.is_redirect or not isinstance(data, dict) or (response.is_success and not data.get("ticket_id")):
         return 502, {"message": "Стенд не подтвердил передачу обращения."}
     return response.status_code, data
-
-
-def lookup_status(intent: int) -> str:
-    return "Ищу в базе знаний…" if intent in KB_TOPICS else PROFILE_INTENTS[intent]
 
 
 def kb_search_turns(context: dict, intent: int, reference_turn: int, scope_turn: int) -> tuple[tuple[int, str], ...]:
@@ -118,7 +114,9 @@ async def lookup(
     authorization: str, *, kb_index: KnowledgeIndex | None = None,
     background: BackgroundTasks | None = None, last_charge: bool = False, reference_turn: int = 0, scope_turn: int = 0,
 ) -> dict:
-    in_kb = intent in KB_TOPICS
+    tool = TOOLS[intent]
+    logger.info("tool=%s source=%s", tool.name, tool.source)
+    in_kb = tool.source == "knowledge"
     error = KB_ERROR if in_kb else PROFILE_ERROR
     path = "/kb/search" if in_kb else "/profile"
     started = monotonic()
@@ -129,8 +127,8 @@ async def lookup(
                                                reference_turn, scope_turn)
             response = await client.get(f"{STAND_URL}/profile", headers={"Authorization": authorization})
             response.raise_for_status()
-            return profile_event(intent, response.json(parse_float=Decimal), request, context["message"],
-                                 last_charge=last_charge)
+            call = ToolInput(request, context["message"], intent, last_charge=last_charge)
+            return tool.render(response.json(parse_float=Decimal), call)
     except httpx.HTTPStatusError as exc:
         logger.warning("stand path=%s http_status=%s", path, exc.response.status_code)
         if exc.response.status_code in (401, 403) and kb_index is not None:

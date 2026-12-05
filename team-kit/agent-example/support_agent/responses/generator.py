@@ -139,6 +139,12 @@ def _plan(event):
     text = event.get("text", "")
     pending = state.get("pending_question")
     fact = ""
+    if event.get("_conversation"):
+        plan["задача"] = ("Ответь на последнюю реплику своими словами. Можно пояснить предыдущий ответ, "
+                          "принять уточнение или спросить, какой результат нужен. Если клиент указал детали "
+                          "проблемного платежа, предложи помощь оператора. Новых проверок не проводилось.")
+        plan["поля"] = fields
+        return plan, fact
     if kind == "handoff":
         fields.append("summary")
         plan.update(задача="Объяснить, почему нужна помощь специалиста, и кратко описать вопрос специалисту.",
@@ -255,7 +261,7 @@ def _reply_text(event, plan, fact, text):
         raise InvalidReply("failure")
     if route.get("topic") == "off_topic" and ("оператор" in text.lower() or not re.search(r"мотив|связ|тариф|сч[её]т", text, re.I)):
         raise InvalidReply("scope")
-    if not fact and event.get("text", "").endswith("?") and not _question(text, event["text"]):
+    if not event.get("_conversation") and not fact and event.get("text", "").endswith("?") and not _question(text, event["text"]):
         raise InvalidReply("question")
     previous_position = -1
     options = plan.get("варианты", [])

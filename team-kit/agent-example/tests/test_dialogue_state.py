@@ -79,6 +79,17 @@ class DialogueStateTests(unittest.TestCase):
         history.extend([{"role": "user", "content": text}, assistant])
         return event
 
+    def test_payment_detail_can_continue_without_lookup_then_request_operator(self):
+        history = []
+        self.turn(history, "Не дошло пополнение", ("motif", 5, "self"))
+        with patch("support_agent.dialogue.chat.lookup", side_effect=AssertionError("Повторная проверка")):
+            reply = self.turn(history, "Вчера на пятьсот рублей", ("motif", 5, "self"), act="reply")
+            self.assertEqual(reply["type"], "message")
+            self.assertEqual(reply["dialogue_state"], {"active_intent": 5})
+            self.assertNotIn("_conversation", reply)
+            handoff = self.turn(history, "Позовите оператора", ("motif", 5, "handoff"), act="followup")
+            self.assertEqual(handoff["type"], "handoff")
+
     def blocking_question(self):
         history = []
         event = self.turn(history, "Хочу заблокировать номер", ("motif", 6, "clarify"))

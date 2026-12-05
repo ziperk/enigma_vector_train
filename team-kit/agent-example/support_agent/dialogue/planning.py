@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from ..classification.prompts import Classification, ContextualClassification
 from .state import CONNECTED_SERVICES_INTENT, READ_OFFERS, TOPIC_NAMES, choice_question
+from ..tools.replies import conversation_reply, explain_charge_terms
 from ..responses.events import CLARIFY, message
 from ..knowledge.articles import KB_TOPICS
 
@@ -63,16 +64,15 @@ def resolve_turn(route: Classification, state: dict | None) -> TurnPlan:
         if offer and offer[1] == state.get("offered_step"):
             result = Classification.motif(offer[2])
             if offer[1] == "charge_terms":
-                return TurnPlan(result, reply={
-                    **message("Чтобы абонплата списалась, к дате списания на балансе должно хватать денег на тариф. "
-                              "Размер абонплаты можно посмотреть в карточке тарифа, а текущий баланс — на главном экране."),
-                    "dialogue_state": {"active_intent": result.intent_id},
-                })
+                return TurnPlan(result, reply=explain_charge_terms())
             return TurnPlan(result)
         # Ответ на нераспознанное предложение сам по себе не разрешает никакого действия.
         if not state:
             return TurnPlan(Classification(topic="unclear", intent_id=0, decision="clarify"), reply=CLARIFY)
         act = "unanswered"
+    if act == "reply" and route.topic != "off_topic" and route.decision != "handoff":
+        intent = state["active_intent"] if state else route.intent_id
+        return TurnPlan(route, reply=conversation_reply(intent, state))
     if act == "close":
         return TurnPlan(Classification(topic="unclear", intent_id=0, decision="clarify"),
                         reply=message("Хорошо, закроем этот вопрос."))

@@ -14,11 +14,14 @@ from ..knowledge.index import KnowledgeIndex
 from ..responses.events import RETRY_LATER, CLARIFY, LOGIN, avoid_repeat, clarification
 from ..responses.generator import render_reply
 from ..responses.text import prepare_card
-from ..stand import lookup, lookup_status
+from ..stand import lookup
 from ..subscriber.internet import INTERNET_INTENTS
+from ..tools.catalog import TOOLS, ToolInput
+from ..tools.replies import conversation_reply, direct_reply, offer_operator
 from .diagnosis import OPERATOR_REQUEST, STILL_BROKEN, diagnosis_handoff, previous_diagnosis, seal_diagnosis
+from .orchestration import CLARIFY_ACTION, CONTINUE_ACTION, OPERATOR_ACTION, Action, ActionResult, orchestrate
 from .planning import choose_topic, resolve_turn
-from .routing import direct_reply, known_boundary, match_explicit_route, refers_to_phone
+from .routing import known_boundary, match_explicit_route, refers_to_phone
 from .state import READ_OFFERS, TOPIC_NAMES, TOPIC_QUESTIONS
 
 
@@ -56,7 +59,8 @@ async def handle(request: str, history: list[dict], authorization: str,
             if event["type"] == "status":
                 yield event
                 continue
-            yield await render_reply(model_client, event, context)
+            reply = await render_reply(model_client, event, context)
+            yield {key: value for key, value in reply.items() if key != "_conversation"}
             return
 
 
@@ -94,7 +98,8 @@ async def plan_turn(subscriber: SubscriberMessage, request: str, history: list[d
     period = matched.charge_period if matched else None
     dialogue_act = getattr(route, "dialogue_act", None)
     plan = resolve_turn(route, state)
-    if plan.reply is not None:
+    continue_only = bool(plan.reply and plan.reply.get("_conversation"))
+    if plan.reply is not None and not continue_only:
         yield {**plan.reply, "classification": plan.route.model_dump()}
         return
     route, state = plan.route, plan.state
@@ -109,26 +114,60 @@ async def plan_turn(subscriber: SubscriberMessage, request: str, history: list[d
             and explicit_places(context["message"])):
         route = Classification.motif(10)
     route = known_boundary(route, subscriber.text) if not subscriber.filtered else route
-    event = direct_reply(route, subscriber.text, context["message"], state,
-                         mentions_phone=refers_to_phone(request, history, has_charge_period=bool(period)),
-                         retiring_number=bool(matched and matched.retiring_number))
-    if event is None:
-        yield {"type": "status", "label": lookup_status(route.intent_id)}
+    question = context["message"]
+    mentions_phone = refers_to_phone(request, history, has_charge_period=bool(period))
+    event = plan.reply if continue_only else direct_reply(
+        route, subscriber.text, question, state, mentions_phone=mentions_phone,
+        retiring_number=bool(matched and matched.retiring_number),
+    )
+    if event is None or continue_only:
         lookup_context = context
         if matched and matched.selected_topic:
             lookup_context = {**context, "message": TOPIC_NAMES[route.intent_id]}
-        async with httpx.AsyncClient(timeout=None) as subscriber_client:
-            event = await lookup(subscriber_client, route.intent_id, subscriber.text, lookup_context, authorization,
-                                 kb_index=kb_index, background=background, last_charge=period == "last",
-                                 reference_turn=reference, scope_turn=scope_turn)
+        base_route = route
+        pending = state.get("pending_question") if state and state["active_intent"] == route.intent_id else None
+        can_continue = route.intent_id == 5 and context.get("dialogue_state", {}).get("active_intent") == 5
+
+        async def execute(action: Action, name: str) -> ActionResult:
+            if name == CONTINUE_ACTION:
+                return base_route, plan.reply or conversation_reply(base_route.intent_id, state)
+            if name == OPERATOR_ACTION:
+                return base_route, offer_operator(question, base_route.intent_id)
+            if name == CLARIFY_ACTION:
+                intent = base_route.intent_id
+                return Classification.motif(intent, "clarify"), clarification(pending or TOPIC_QUESTIONS[intent], intent)
+            intent = action.tool_intent
+            selected = base_route if intent == base_route.intent_id else Classification.motif(intent)
+            tool = TOOLS[intent]
+            if tool.source == "local":
+                return selected, tool.render({}, ToolInput(subscriber.text, question, intent, pending))
+            async with httpx.AsyncClient(timeout=None) as subscriber_client:
+                result = await lookup(subscriber_client, intent, subscriber.text, lookup_context, authorization,
+                                      kb_index=kb_index, background=background, last_charge=period == "last",
+                                      reference_turn=reference, scope_turn=scope_turn)
+            if result["type"] != "error" and selected.decision == "self" and not subscriber.filtered:
+                result = prepare_card(result, intent, question)
+                if token and intent in INTERNET_INTENTS:
+                    button = next(button for button in result["buttons"] if button["kind"] == "handoff")
+                    result["diagnosis_ref"] = seal_diagnosis(button, token)
+            return selected, result
+
+        events = orchestrate(model_client, context, base_route, execute,
+                             continue_only=continue_only, can_continue=can_continue,
+                             fixed=bool(matched or subscriber.filtered or mentions_phone))
+        async with aclosing(events):
+            async for update in events:
+                if isinstance(update, dict):
+                    yield update
+                else:
+                    route, event = update
+
+        if event.get("_conversation"):
+            yield {**event, "classification": route.model_dump()}
+            return
         if event["type"] == "error":
             yield event if event == LOGIN else {**event, "dialogue_state": {"active_intent": route.intent_id}}
             return
-        if route.decision == "self" and not subscriber.filtered:
-            event = prepare_card(event, route.intent_id, context["message"])
-            if token and route.intent_id in INTERNET_INTENTS:
-                button = next(button for button in event["buttons"] if button["kind"] == "handoff")
-                event["diagnosis_ref"] = seal_diagnosis(button, token)
     elif event["type"] == "handoff" and diagnosis and route.intent_id == diagnosis["intent"]:
         event = diagnosis_handoff(diagnosis)
     if subscriber.filtered:

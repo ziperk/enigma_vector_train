@@ -12,6 +12,7 @@ from support_agent.dialogue.state import BALANCE_OFFER, BLOCK_REASON, choice_que
 from support_agent.responses.events import LOGIN
 from support_agent.responses.generator import render_reply
 from support_agent.responses.text import prepare_card
+from support_agent.tools.replies import conversation_reply
 
 
 class ReplyTests(unittest.IsolatedAsyncioTestCase):
@@ -41,6 +42,15 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             return await render_reply(client, event, self.context if context is None else context)
+
+    async def test_conversation_writer_can_answer_without_repeating_the_fallback_question(self):
+        event = conversation_reply(5, {"active_intent": 5})
+        context = model_context("Вчера на 500 рублей", [{"role": "assistant", "content": "Когда вы пополнили счёт?"}])
+        text = "Понял, речь о вчерашнем пополнении. Хотите передать вопрос оператору?"
+        reply = await self.write(event, {"text": text}, context=context)
+        self.assertEqual(reply["text"], text)
+        self.assertNotIn("500", str(self.requests))
+        self.assertEqual(await self.write(event, {"text": "Я вернул деньги."}, context=context), event)
 
     async def test_requested_value_from_a_multirow_card(self):
         rows = [{"label": "Интернет", "value": "3 из 10 ГБ"}, {"label": "Звонки", "value": "45 из 100 мин"}]

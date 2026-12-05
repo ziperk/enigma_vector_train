@@ -15,6 +15,7 @@ from .prompts import (
 from ..dialogue.planning import ACCOUNT_TOPIC_IDS, READ_TOPIC_IDS, selected_read_topic
 from ..dialogue.state import READ_OFFERS, TOPIC_NAMES, choice_question
 from ..knowledge.articles import KB_TOPICS
+from ..tools.catalog import TOOLS
 
 
 logger = logging.getLogger("uvicorn.error")
@@ -94,7 +95,7 @@ def needs_focus_check(context: dict) -> bool:
 
 def apply_focus(route: Classification, focus: int | None, state: dict) -> Classification:
     if (focus is None or not isinstance(route, ContextualClassification) or route.decision == "handoff"
-            or route.dialogue_act in ("close", "accept_offer")):
+            or route.dialogue_act in ("reply", "close", "accept_offer")):
         return route
     if focus == 0:
         # Абонент явно исключил справочное ограничение. Из двух распознанных целей осталась личная.
@@ -343,7 +344,10 @@ class ModelProvider:
                                   f"1 — {TOPIC_NAMES[previous]}, 2 — {TOPIC_NAMES[alternative]}. "
                                   "При выборе одного из них используй correction и номер соответствующего класса.")
             elif type(previous) is int and 1 <= previous < len(INTENTS):
-                history_rules += " Прежняя гипотеза агента: " + INTENTS[previous]
+                history_rules += (" Прежняя гипотеза агента: " + INTENTS[previous]
+                                  + " Инструмент этой темы: " + TOOLS[previous].description
+                                  + " Если его результат уже показан и новое чтение не требуется, "
+                                    "для пояснения или уточнения выбери reply.")
             criteria, schema, response_format = CONTEXTUAL_CRITERIA, ContextualClassification, CONTEXTUAL_RESPONSE_FORMAT
         else:
             criteria, schema, response_format = CRITERIA, BatchClassification, CHAT_RESPONSE_FORMAT

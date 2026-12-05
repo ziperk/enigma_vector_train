@@ -9,6 +9,7 @@ import { redactChatText, redactStoredMessages } from './chatPrivacy';
 const RAW_URL = process.env.REACT_APP_STAND_URL;
 export const STAND_URL = (RAW_URL === undefined ? 'http://localhost:8080' : RAW_URL).replace(/\/$/, '');
 const CHAT_URL = (process.env.REACT_APP_AGENT_URL || '').replace(/\/+$/, '');
+const PROFILE_CACHE = !!CHAT_URL && process.env.REACT_APP_AGENT_PROFILE_CACHE === '1';
 const CLIENT_ID = process.env.REACT_APP_CLIENT_ID || 'demo';
 const CLIENT_SECRET = process.env.REACT_APP_CLIENT_SECRET || 'demo';
 const KEY = 'motiv_stand_session';
@@ -27,6 +28,7 @@ export class StandError extends Error {
 let session = load();
 let sessionController = new AbortController();
 let refreshInFlight = null;
+const pendingProfileUpdates = new Map();
 
 function load() {
   try {
@@ -108,6 +110,7 @@ function replaceSession(next) {
   sessionController.abort();
   sessionController = new AbortController();
   refreshInFlight = null;
+  pendingProfileUpdates.clear();
   save(next);
 }
 
@@ -164,8 +167,30 @@ async function call(path, { method = 'GET', body, baseUrl = STAND_URL, signal = 
 export const getProfile = () => call('/profile', { cache: 'no-store' });
 export const checkService = (serviceId, action) =>
   call('/services/check', { method: 'POST', body: { service_id: serviceId, action } });
-export const confirmService = (queryId, code) =>
-  call('/services/confirm', { method: 'POST', body: { query_id: queryId, verify_code: code } });
+export async function flushAgentProfileUpdates(signal = getSessionSignal()) {
+  for (const [key, body] of pendingProfileUpdates) {
+    try {
+      await call('/profile/refresh', { baseUrl: CHAT_URL, method: 'POST', body, signal });
+      pendingProfileUpdates.delete(key);
+    } catch (error) {
+      if (error.name === 'AbortError') return;
+      // Повторим уведомление при следующем сообщении в чате.
+    }
+  }
+}
+
+async function notifyProfileUpdate(event, actionId) {
+  if (!PROFILE_CACHE || !actionId) return;
+  const action_id = String(actionId);
+  pendingProfileUpdates.set(event + ':' + action_id, { event, action_id });
+  await flushAgentProfileUpdates();
+}
+
+export async function confirmService(queryId, code) {
+  const result = await call('/services/confirm', { method: 'POST', body: { query_id: queryId, verify_code: code } });
+  if (result.ok === true) await notifyProfileUpdate('service_confirmed', queryId);
+  return result;
+}
 export const handoff = async ({ summary, question, checked, intent }, signal) => {
   const secrets = chatSecrets();
   const redact = (value) => typeof value === 'string' ? redactChatText(value, secrets).trim() : '';
@@ -194,8 +219,11 @@ export const handoff = async ({ summary, question, checked, intent }, signal) =>
 export const resetSubscriber = () => call('/reset', { method: 'POST' });
 // Ссылка на пополнение на нужную сумму. Платит человек на странице оплаты, не агент.
 export const createPaymentLink = (amount) => call('/payment/link', { method: 'POST', body: { amount } });
-export const getPaymentStatus = (paymentId) =>
-  call(`/payment/${encodeURIComponent(paymentId)}`, { cache: 'no-store' });
+export async function getPaymentStatus(paymentId) {
+  const result = await call(`/payment/${encodeURIComponent(paymentId)}`, { cache: 'no-store' });
+  if (result.status === 'paid') await notifyProfileUpdate('payment_paid', paymentId);
+  return result;
+}
 
 // Ссылки на оплату открываются с токеном абонента во фрагменте (как «телефон абонента»): приложение добавляет его само,
 // поэтому агенту токен в ссылку вставлять не нужно.
