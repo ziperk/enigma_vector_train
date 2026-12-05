@@ -89,9 +89,11 @@ def deactivation_catalogue(profile: dict, catalogue: list[dict], question: str) 
     rows, buttons = [], []
     for service in connected.values():
         button = service_button(service, "deactivate")
-        rows.append({"label": service["name"], "value": "Можно отключить" if button else "Через оператора"})
         if button:
+            rows.append({"label": service["name"], "value": "Можно отключить"})
             buttons.append(button)
+        else:
+            rows.append({"label": service["name"], "value": "Через оператора", "requires_operator": True})
     if len(buttons) < len(rows):
         buttons.append(offer)
     return {

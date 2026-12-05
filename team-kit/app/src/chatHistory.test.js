@@ -74,10 +74,11 @@ test('a card follow-up appears after the facts and stays in the conversation', a
 
 test('operator-only services and the handoff button start in a collapsed section', async () => {
   runAgent.mockReturnValueOnce([{
-    type: 'card', title: 'Подключённые услуги',
+    type: 'card', title: 'Отключение услуг',
     rows: [
       { label: 'Кино', value: 'Можно отключить' },
-      { label: 'Тарифная опция', value: 'Через оператора' },
+      { label: 'Тарифная опция', value: 'По обращению', requires_operator: true },
+      { label: 'Музыка', value: 'Через оператора' },
     ],
     buttons: [
       { kind: 'service', label: 'Отключить Кино', service_id: 81, action: 'deactivate' },
@@ -92,9 +93,11 @@ test('operator-only services and the handoff button start in a collapsed section
   expect(card.closest('.msg').querySelector('.msg-actions-row button').textContent).toBe('Отключить Кино');
   expect(details.open).toBe(false);
   expect(details.firstElementChild.tagName).toBe('SUMMARY');
-  expect(details.firstElementChild.textContent).toBe('Отключение через оператора (1)');
-  expect(details.querySelector('.kv-row span').textContent).toBe('Тарифная опция');
+  expect(details.firstElementChild.textContent).toBe('Отключение через оператора (2)');
+  expect([...details.querySelectorAll('.kv-row span')].map((row) => row.textContent)).toEqual(['Тарифная опция', 'Музыка']);
   expect(details.querySelector('button').textContent).toBe('Позвать оператора');
+  const saved = JSON.parse(sessionStorage.getItem('motiv_chat_history')).messages.at(-1);
+  expect(saved.card.rows[1].requires_operator).toBe(true);
 });
 
 test('deactivation asks for a reason before SMS and records it only after confirmation', async () => {

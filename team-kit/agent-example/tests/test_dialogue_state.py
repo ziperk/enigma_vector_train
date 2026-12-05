@@ -133,8 +133,8 @@ class DialogueStateTests(unittest.TestCase):
         self.assertEqual(event["classification"]["intent_id"], 9)
         self.assertEqual(event["title"], "Подключённые услуги")
         self.assertEqual(event["rows"], [{"label": "Кино", "value": "Можно отключить"},
-                                         {"label": "Музыка", "value": "Через оператора"},
-                                         {"label": "Тарифная опция", "value": "Через оператора"}])
+                                         {"label": "Музыка", "value": "Через оператора", "requires_operator": True},
+                                         {"label": "Тарифная опция", "value": "Через оператора", "requires_operator": True}])
         self.assertEqual(event["buttons"][0], {"kind": "service", "label": "Отключить Кино",
                                                "service_id": 81, "action": "deactivate"})
         self.assertEqual(event["buttons"][1]["kind"], "handoff")

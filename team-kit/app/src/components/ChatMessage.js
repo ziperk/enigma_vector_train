@@ -23,7 +23,9 @@ const formatText = (t) => String(t || '').split('\n').map((line, i) => <p key={i
 const renderRows = (rows) => rows.map((r, i) => (
   <div key={i} className="kv-row"><span>{r.label}</span><b>{r.value}</b></div>
 ));
-const needsOperator = (row) => row.value === 'Через оператора';
+// В сохранённых карточках старого формата признак хранится в тексте строки.
+const needsOperator = (row) => row.requires_operator === true
+  || (typeof row.value === 'string' && row.value.trim().toLowerCase().replace(/\s+/g, ' ') === 'через оператора');
 
 export default function ChatMessage({ message: m, busy, usedActions, copied, onButton, onCopy }) {
   if (m.steps) {
@@ -41,8 +43,7 @@ export default function ChatMessage({ message: m, busy, usedActions, copied, onB
     );
   }
   const rows = m.card?.rows || [];
-  const deactivationList = m.card?.title === 'Подключённые услуги' && !m.card.collapsibleSources;
-  const operatorRows = deactivationList ? rows.filter(needsOperator) : [];
+  const operatorRows = m.card?.collapsibleSources ? [] : rows.filter(needsOperator);
   const hasOperatorServices = operatorRows.length > 0;
   const visibleRows = hasOperatorServices ? rows.filter((row) => !needsOperator(row)) : rows;
   const buttons = m.buttons || [];

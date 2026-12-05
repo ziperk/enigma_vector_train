@@ -38,7 +38,11 @@ export function redactStoredMessages(messages, secrets) {
         title: redact(result.card.title),
         ...(result.card.text ? { text: redact(result.card.text) } : {}),
         ...(result.card.collapsibleSources ? { collapsibleSources: true } : {}),
-        rows: (result.card.rows || []).map(({ label, value }) => ({ label: redact(label), value: redact(value) })),
+        rows: (result.card.rows || []).map(({ label, value, requires_operator }) => ({
+          label: redact(label),
+          value: redact(value),
+          ...(requires_operator === true ? { requires_operator: true } : {}),
+        })),
         ...(result.card.followUp ? { followUp: redact(result.card.followUp) } : {}),
       };
     }
