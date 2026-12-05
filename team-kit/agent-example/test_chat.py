@@ -1,15 +1,18 @@
 """Проверяем протокол чата без ключа Jev и доступа к биллингу."""
+import asyncio
 import json
 import os
 import unittest
+from time import monotonic
 from unittest.mock import patch
 
 import httpx
 from fastapi.testclient import TestClient
 
+from classifier import CHAT_TIMEOUT
 import main
 from support_agent import stand
-from support_agent.events import CLARIFY, LOGIN, PROFILE_ERROR
+from support_agent.events import RETRY_LATER, CLARIFY, LOGIN, PROFILE_ERROR
 
 from test_jev_fixtures import jev_choices
 
@@ -116,6 +119,79 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(self.ask("Баланс")["title"], "Ваш счёт")
         self.assertEqual(self.calls, ["/v1/systemone", "/v1/chat/completions", "/profile"])
 
+    def test_slow_models_still_reach_internet_diagnostics(self):
+        self.enable_backup()
+        self.route = ("motif", 1, "self")
+        self.backup["intent_id"] = 1
+        self.profile = httpx.Response(200, json={
+            "billing": {"balance": [{"sum": 100}]},
+            "available_services": [
+                {"id": 1244, "name": "Мобильный интернет", "is_active": False, "can_activate": True},
+            ],
+        })
+        for winner in ("jev", "backup"):
+            backup_started = asyncio.Event()
+            cancelled = []
+
+            async def delayed(request):
+                response = self.respond(request)
+                if request.url.path == "/profile":
+                    return response
+                provider = "jev" if request.url.path == "/v1/systemone" else "backup"
+                if provider == "backup":
+                    backup_started.set()
+                if provider == winner:
+                    await backup_started.wait()
+                    return response
+                try:
+                    await asyncio.sleep(10)
+                finally:
+                    cancelled.append(provider)
+                return response
+
+            self.calls.clear()
+            with self.subTest(winner=winner), patch.object(self, "respond_with_failures", delayed), \
+                    patch("classifier.FALLBACK_DELAY", 0.02):
+                events = self.read_events("У меня не работает мобильный интернет", history=[])
+                self.assertEqual(self.calls, ["/v1/systemone", "/v1/chat/completions", "/profile"])
+                self.assertEqual(cancelled, ["backup" if winner == "jev" else "jev"])
+                self.assertEqual(events[-1]["classification"], {"topic": "motif", "intent_id": 1, "decision": "self"})
+                self.assertEqual(events[-1]["buttons"][0]["service_id"], 1244)
+
+    def test_slow_profile_returns_final_response_within_five_seconds(self):
+        async def delayed(request):
+            if request.url.path == "/profile":
+                await asyncio.sleep(8)
+            else:
+                await asyncio.sleep(1)
+            return self.respond(request)
+
+        with patch.object(self, "respond_with_failures", delayed):
+            start = monotonic()
+            events = self.read_events("Сколько у меня денег?")
+            elapsed = monotonic() - start
+        self.assertEqual([event["type"] for event in events], ["status", "status", "error"])
+        self.assertEqual(events[-1], PROFILE_ERROR)
+        self.assertLess(elapsed, 5)
+
+    def test_stalled_stream_ends_with_one_retry_message(self):
+        cancelled = []
+
+        async def stalled(*args, **kwargs):
+            try:
+                for _ in range(20):
+                    yield {"type": "status", "label": "Проверяю…"}
+                    await asyncio.sleep(0.02)
+                yield {"type": "message", "text": "Поздний ответ"}
+            finally:
+                cancelled.append(True)
+
+        with patch("main.handle", stalled), patch("main.CHAT_TIMEOUT", main.DELIVERY_RESERVE + 0.1):
+            events = self.read_events("Вопрос")
+        self.assertEqual(events[0]["type"], "status")
+        self.assertEqual([event for event in events if event["type"] != "status"], [RETRY_LATER])
+        self.assertTrue(cancelled)
+
     def test_primary_recovers_on_third_retry(self):
         self.enable_backup()
         self.provider_failures["/v1/systemone"] = [503, 429, 502]
@@ -136,13 +212,13 @@ class ChatTests(unittest.TestCase):
         self.provider_failures["/v1/systemone"] = [401]
         self.provider_failures["/v1/chat/completions"] = [503] * 5
         with patch("classifier.CHAT_RETRY_DELAY", 0):
-            self.assertEqual(self.ask("Баланс"), CLARIFY)
+            self.assertEqual(self.ask("Баланс"), RETRY_LATER)
         self.assertEqual(self.calls, ["/v1/systemone"] + ["/v1/chat/completions"] * 4)
 
     def test_primary_uses_fallback_when_retry_delay_exceeds_budget(self):
         self.enable_backup()
         self.provider_failures["/v1/systemone"] = [503]
-        with patch("classifier.CHAT_RETRY_DELAY", 3):
+        with patch("classifier.CHAT_RETRY_DELAY", CHAT_TIMEOUT + 1):
             self.assertEqual(self.ask("Баланс")["title"], "Ваш счёт")
         self.assertEqual(self.calls, ["/v1/systemone", "/v1/chat/completions", "/profile"])
 
@@ -189,11 +265,11 @@ class ChatTests(unittest.TestCase):
         self.enable_backup()
         self.route = ("motif", 99, "self")
         self.backup["intent_id"] = "15"
-        self.assertEqual(self.ask("Баланс"), CLARIFY)
+        self.assertEqual(self.ask("Баланс"), RETRY_LATER)
         self.assertEqual(self.calls, ["/v1/systemone", "/v1/chat/completions"])
         self.calls.clear()
-        with patch("classifier.HANDLER_RESERVE", 6):
-            self.assertEqual(self.ask("Баланс"), CLARIFY)
+        with patch("classifier.HANDLER_RESERVE", CHAT_TIMEOUT):
+            self.assertEqual(self.ask("Баланс"), RETRY_LATER)
         self.assertEqual(self.calls, [])
 
     def test_valid_routes_skip_backup(self):
@@ -377,7 +453,7 @@ class ChatTests(unittest.TestCase):
         for message, route, expected in [
             ("Здравствуйте", ("unclear", 0, "clarify"), "Что вы хотите"),
             ("Посоветуй фильм", ("off_topic", 0, "handoff"), "Я помогаю"),
-            ("Баланс", ("motif", 99, "self"), "Что вы хотите"),
+            ("Баланс", ("motif", 99, "self"), RETRY_LATER["text"]),
             ("Баланс 9000000002", ("motif", 15, "self"), "только ваш"),
             ("Тариф 9000000002", ("motif", 2, "self"), "только ваш"),
             ("Остатки 9000000002", ("motif", 13, "self"), "только ваш"),
@@ -429,7 +505,7 @@ class ChatTests(unittest.TestCase):
         ]:
             with self.subTest(intent=intent):
                 self.calls.clear()
-                self.route = ("motif", intent, "self")
+                self.route = ("motif", intent, "self") if intent else ("unclear", 0, "clarify")
                 event = self.ask(question)
                 self.assertEqual({key: event[key] for key in expected}, expected)
                 self.assertEqual(self.calls, ["/v1/systemone"] + ([endpoint] if endpoint else []))

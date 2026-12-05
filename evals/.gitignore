@@ -1,3 +1,4 @@
 /check_reference/*
 !/check_reference/control_labels.csv
 /__pycache__/
+/results/

@@ -2,7 +2,6 @@
 
 import re
 from collections.abc import AsyncIterator
-from time import monotonic
 
 import httpx
 from starlette.background import BackgroundTasks
@@ -11,7 +10,7 @@ from classifier import ClassificationUnavailable, classify, model_context
 
 from .classification_prompt import Classification, ContextualClassification
 from .dialogue import TOPIC_QUESTIONS
-from .events import CLARIFY, LOGIN, clarification, message
+from .events import RETRY_LATER, CLARIFY, LOGIN, clarification, message
 from .input_guard import SubscriberMessage
 from .kb_index import KnowledgeIndex
 from .routing import direct_reply, refers_to_phone, requests_number_retirement
@@ -30,8 +29,7 @@ def ask_for_request(state: dict | None) -> dict:
 
 
 async def handle(request: str, history: list[dict], authorization: str,
-                 kb_index: KnowledgeIndex, background: BackgroundTasks) -> AsyncIterator[dict]:
-    deadline = monotonic() + 6
+                 kb_index: KnowledgeIndex, background: BackgroundTasks, *, deadline: float) -> AsyncIterator[dict]:
     auth = re.fullmatch(r"(?i)Bearer +([A-Za-z0-9._~+/=-]+)", authorization)
     if not auth:
         yield LOGIN
@@ -54,11 +52,7 @@ async def handle(request: str, history: list[dict], authorization: str,
         if retiring_number:
             route = Classification(topic="motif", intent_id=6, decision="handoff")
         if route is None:
-            if state:
-                yield {**message("Не удалось разобрать последнее сообщение. Повторите его, пожалуйста."),
-                       "dialogue_state": state}
-            else:
-                yield CLARIFY
+            yield {**RETRY_LATER, "dialogue_state": state} if state else RETRY_LATER
             return
 
         if isinstance(route, ContextualClassification) and state:

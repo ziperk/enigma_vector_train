@@ -45,6 +45,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  jest.useRealTimers();
   act(() => root.unmount());
   document.body.replaceChildren();
   stand.logout();
@@ -53,6 +54,41 @@ afterEach(() => {
   delete global.IS_REACT_ACT_ENVIRONMENT;
   jest.restoreAllMocks();
   runAgent.mockReset();
+});
+
+test('a status does not extend the limit and a late reply cannot change the chat', async () => {
+  jest.useFakeTimers();
+  const finish = delayedReply();
+  await click(question);
+  const { signal } = runAgent.mock.calls[0][0];
+  expect(document.body.textContent).toContain('Идёт проверка');
+  await act(async () => jest.advanceTimersByTime(5000));
+  expect(signal.aborted).toBe(true);
+  expect(document.body.textContent).toContain('Ответ задерживается');
+  expect(document.querySelector('.conv-clear').disabled).toBe(false);
+  await act(async () => finish({ type: 'message', text: 'Устаревший ответ.' }));
+  expect(document.body.textContent).not.toContain('Устаревший ответ.');
+});
+
+test('an automatic handoff uses only the time left after classification', async () => {
+  jest.useFakeTimers();
+  const finish = delayedReply();
+  let confirm;
+  const handoff = jest.spyOn(stand, 'handoff').mockImplementation(() =>
+    new Promise((resolve) => { confirm = resolve; }));
+  await click(question);
+  await act(async () => jest.advanceTimersByTime(3500));
+  await act(async () => finish({ type: 'handoff', question }));
+  expect(handoff).toHaveBeenCalledTimes(1);
+  const [, signal] = handoff.mock.calls[0];
+  expect(signal.aborted).toBe(false);
+  await act(async () => jest.advanceTimersByTime(1500));
+  expect(signal.aborted).toBe(true);
+  expect(document.body.textContent).toContain('Подтверждение от оператора пока не получено');
+  await act(async () => confirm({ ticket_id: 'ticket-late', message: 'Готово' }));
+  expect(handoff).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).not.toContain('ticket-late');
+  expect(document.querySelector('.conv-name').textContent).toBe('Виртуальный ассистент');
 });
 
 test('a reply arriving on another screen is restored and sent as dialogue history', async () => {
