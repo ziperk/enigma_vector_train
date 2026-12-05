@@ -1,10 +1,6 @@
 // Run from the repository root with Node 22+, Playwright, Chrome and the local stand:
 // node --env-file=team-kit/.env evals/chat_context_e2e.cjs --output evals/results/context.jsonl --repeats 1
-const { mkdir, open } = require('node:fs/promises');
-const { dirname } = require('node:path');
-const { parseArgs } = require('node:util');
-const { chromium } = require('playwright');
-const { startChat, measure, kopecks, chinaEvidence } = require('./chat_e2e.cjs');
+const { readOptions, runScenarios, measure, kopecks, chinaEvidence } = require('./chat_browser.cjs');
 
 const dialogues = {
   correction: [
@@ -119,61 +115,32 @@ function check(expectation, result, profile, previous) {
 }
 
 async function run() {
-  const { values } = parseArgs({ options: {
-    output: { type: 'string' }, repeats: { type: 'string', default: '1' }, scenario: { type: 'string', multiple: true },
-  } });
-  const repeats = Number(values.repeats);
-  const scenarios = values.scenario || Object.keys(dialogues);
-  if (!values.output || !Number.isSafeInteger(repeats) || repeats < 1 ||
-      scenarios.some(name => !Object.hasOwn(dialogues, name))) {
-    throw new Error('Укажите --output <новый.jsonl>, при необходимости --repeats N и --scenario ' + Object.keys(dialogues).join('|'));
-  }
-  const url = new URL(process.env.E2E_APP_URL || 'http://localhost:3000');
-  if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw new Error('Нужен адрес локального приложения.');
-  if (!process.env.TEST_SUBSCRIBER_PASSWORD && !process.env.TEST_SUBSCRIBER_TOKEN) {
-    throw new Error('Нужен TEST_SUBSCRIBER_PASSWORD или TEST_SUBSCRIBER_TOKEN.');
-  }
-  await mkdir(dirname(values.output), { recursive: true });
-  const report = await open(values.output, 'wx', 0o600);
-  let browser;
-  try {
-    browser = await chromium.launch({ channel: 'chrome' });
-    const page = await browser.newPage({ viewport: { width: 1200, height: 900 }, serviceWorkers: 'block' });
-    page.setDefaultTimeout(15000);
-    let attemptedWrite = false;
+  const options = readOptions(dialogues, 1);
+  let attemptedWrite = false;
+  async function blockWrites(page) {
     await page.route(/\/(?:reset|handoff|services\/(?:check|confirm)|payment\/link)\/?(?:\?.*)?$/, route => {
       attemptedWrite = true;
       return route.abort();
     });
-    const profile = await startChat(page, url, process.env.TEST_SUBSCRIBER_NUMBER || '9000000008');
-    for (let round = 1; round <= repeats; round++) {
-      for (const scenario of scenarios) {
-        const clear = page.getByRole('button', { name: 'Очистить' });
-        if (await clear.isVisible()) await clear.click();
-        await page.locator('.chat-empty').waitFor();
-        let turn = 0;
-        let previous;
-        for (const [question, expectation] of dialogues[scenario]) {
-          turn++;
-          attemptedWrite = false;
-          const result = await measure(page, question, false);
-          const helped = Boolean(check(expectation, result, profile, previous)) && !attemptedWrite;
-          const helpedWithin6s = helped && result.elapsedMs <= 6000;
-          const record = { round, scenario, turn, question, expectation, sentAt: result.sentAt, firstVisibleMs: result.firstVisibleMs,
-            elapsedMs: result.elapsedMs, helped, helpedWithin6s, attemptedWrite, reply: result.text, title: result.title };
-          if (result.hasSources) record.sources = result.rows.map(row => row.label);
-          else if (expectation !== 'charges') record.rows = result.rows;
-          await report.writeFile(JSON.stringify(record) + '\n');
-          console.log(JSON.stringify({ round, scenario, turn, elapsedMs: result.elapsedMs, helped, helpedWithin6s }));
-          if (!helped) process.exitCode = 1;
-          if (attemptedWrite || result.operator) break;
-          previous = result;
-        }
-      }
-    }
-  } finally {
-    try { await browser?.close(); } finally { await report.close(); }
   }
+  await runScenarios(options, async ({ page, profile, round, scenario, record }) => {
+    let turn = 0;
+    let previous;
+    for (const [question, expectation] of dialogues[scenario]) {
+      turn++;
+      attemptedWrite = false;
+      const result = await measure(page, question, false);
+      const helped = Boolean(check(expectation, result, profile, previous)) && !attemptedWrite;
+      const helpedWithin6s = helped && result.elapsedMs <= 6000;
+      const row = { round, scenario, turn, question, expectation, sentAt: result.sentAt, firstVisibleMs: result.firstVisibleMs,
+        elapsedMs: result.elapsedMs, helped, helpedWithin6s, attemptedWrite, reply: result.text, title: result.title };
+      if (result.hasSources) row.sources = result.rows.map(row => row.label);
+      else if (expectation !== 'charges') row.rows = result.rows;
+      await record(row, { round, scenario, turn, elapsedMs: result.elapsedMs, helped, helpedWithin6s });
+      if (attemptedWrite || result.operator) break;
+      previous = result;
+    }
+  }, blockWrites);
 }
 
 run().catch(err => { console.error(err.message); process.exitCode = 2; });

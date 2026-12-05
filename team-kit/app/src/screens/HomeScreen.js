@@ -1,5 +1,5 @@
 import React from 'react';
-import { IconChevronDown, IconUser } from '../icons';
+import { IconChevronDown, IconChevronRight, IconUser } from '../icons';
 import { fmtPhone } from '../testUsers';
 
 const AlertIcon = () => (
@@ -69,9 +69,7 @@ export default function HomeScreen({ profile, error, hint, onHint, onOpenMenu, o
           })}
         </div>
         <div className="t-services">Подключенные услуги · {services.length}
-          <svg viewBox="0 0 24 24" fill="none" stroke="#9a9a9a" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M9 6l6 6-6 6" />
-          </svg>
+          <IconChevronRight stroke="#9a9a9a" />
         </div>
       </div>
       <div style={{ height: 16 }} />

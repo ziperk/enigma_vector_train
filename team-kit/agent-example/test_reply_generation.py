@@ -195,6 +195,17 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.write(status, {}), status)
         self.assertEqual(len(self.requests), count)
 
+    async def test_ambiguous_or_unfinished_completions_keep_the_server_reply(self):
+        event = {"type": "message", "text": "Какую услугу проверить?"}
+        reply = {"message": {"content": json.dumps({"text": "Какая услуга вас интересует?"})}}
+        finished = {**reply, "finish_reason": "stop"}
+        for choices in ([reply], [finished, finished]):
+            async def respond(request):
+                return httpx.Response(200, json={"choices": choices})
+
+            with self.subTest(choices=choices):
+                self.assertEqual(await self.write(event, respond), event)
+
     async def test_slow_provider_finishes_after_six_seconds(self):
         event = {"type": "message", "text": "Что уточнить по тарифу?"}
         wording = "Какие условия тарифа вас интересуют?"

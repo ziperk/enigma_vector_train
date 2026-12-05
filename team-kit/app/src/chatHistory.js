@@ -4,6 +4,12 @@ const MAX_USER_MESSAGES = 20;
 const MAX_HISTORY_LENGTH = 200;
 const MAX_TURN_LENGTH = 8000;
 
+export const actionKey = (button) => {
+  if (button.kind === 'handoff') return 'handoff';
+  if (button.kind === 'service') return `service:${Number(button.service_id)}`;
+  return null;
+};
+
 export const asHistoryText = (message) => message.text
   || (message.card?.collapsibleSources && message.card.text)
   || (message.card ? [

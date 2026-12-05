@@ -96,17 +96,13 @@ def matching_service(profile: dict, request: str, question: str, intent: int) ->
         or (action == "activate" and service["id"] == 1740 and alias)
         or (promised_payment and PROMISED_PAYMENT.search(service["name"]))
     ]
-    if len(services) > 1:
-        if action == "activate":
-            return activation_catalogue(services if promised_payment else catalogue, question)
-        return deactivation_catalogue(profile, catalogue, question)
-    if not services:
-        if promised_payment:
+    if len(services) != 1:
+        if promised_payment and not services:
             offer = operator(question, 14, "Абонент хочет подключить обещанный платёж.",
                              ["Доступные услуги"], offer=True)
             return message("Понял, вам нужен обещанный платёж. В списке доступных услуг по вашему номеру его сейчас нет. Оператор сможет проверить условия подключения и доступную сумму.", [offer])
         if action == "activate":
-            return activation_catalogue(catalogue, question)
+            return activation_catalogue(services if promised_payment else catalogue, question)
         return deactivation_catalogue(profile, catalogue, question)
     service = services[0]
     button = service_button(service, action)

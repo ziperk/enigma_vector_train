@@ -1,5 +1,3 @@
-# Запуск одной командой: cp .env.example .env  (впишите доступ команды)  &&  docker compose up --build
-# Приложение: http://localhost:3000   Пример агента: http://localhost:8000/docs
 services:
   app:
     build:
@@ -12,14 +10,13 @@ services:
         REACT_APP_AGENT_URL: ${AGENT_PUBLIC_URL:-http://localhost:8000/chat}
     ports: ["3000:80"]
 
-  agent:   # замените своим агентом
+  agent:
     build: ./agent-example
     environment:
       STAND_URL: ${STAND_URL}
       JEV_BASE_URL: ${JEV_BASE_URL:-}
       JEV_API_KEY: ${JEV_API_KEY:-}
       JEV_MODEL: ${JEV_MODEL:-jev-latest}
-      # Ваша модель (организаторы модель не выдают) — задаётся в .env
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-}

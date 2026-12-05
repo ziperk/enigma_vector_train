@@ -1,6 +1,5 @@
 """HTTP API чата МОТИВ."""
 import json
-import re
 from contextlib import aclosing, asynccontextmanager
 from typing import Literal
 
@@ -13,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from support_agent.chat import handle
 from support_agent.dialogue import DialogueState
-from support_agent.input_guard import redact_chat_text
+from support_agent.input_guard import bearer_token, redact_chat_text
 from support_agent.kb_index import KnowledgeIndex
 from support_agent.stand import transfer_to_operator
 
@@ -74,17 +73,17 @@ async def chat(body: ChatIn, request: Request, background: BackgroundTasks, auth
 
 @app.post("/chat/handoff")
 async def handoff(body: HandoffIn, authorization: str = Header("")):
-    auth = re.fullmatch(r"(?i)Bearer +([A-Za-z0-9._~+/=-]+)", authorization)
-    if not auth:
+    token = bearer_token(authorization)
+    if not token:
         raise HTTPException(401, "Войдите в приложение заново.")
     payload = body.model_dump()
-    payload["summary"] = redact_chat_text(body.summary, auth[1])[:4000]
+    payload["summary"] = redact_chat_text(body.summary, token)[:4000]
     if body.question is not None:
-        payload["question"] = redact_chat_text(body.question, auth[1])[:2000]
+        payload["question"] = redact_chat_text(body.question, token)[:2000]
     if body.checked is not None:
-        payload["checked"] = [redact_chat_text(item, auth[1]) for item in body.checked]
+        payload["checked"] = [redact_chat_text(item, token) for item in body.checked]
     if body.intent is not None:
-        payload["intent"] = redact_chat_text(body.intent, auth[1])
+        payload["intent"] = redact_chat_text(body.intent, token)
     status, data = await transfer_to_operator(payload, authorization)
     return JSONResponse(data, status_code=status)
 

@@ -6,8 +6,7 @@ from pathlib import Path
 import sys
 
 from .evaluate import (
-    DECISIONS,
-    INTENTS,
+    LABEL_DOMAINS,
     MESSAGE_COLUMNS,
     InvalidInput,
     load_csv,
@@ -25,8 +24,7 @@ def evaluate_challenges(messages_path, reference_path, predictions_path):
     messages = load_csv(Path(messages_path), MESSAGE_COLUMNS)
     if not messages:
         raise InvalidInput("Нет реплик для регрессионного прогона")
-    domains = {"intent_id": INTENTS, "decision": DECISIONS}
-    reference = load_csv(Path(reference_path), REFERENCE_COLUMNS, domains, messages.keys())
+    reference = load_csv(Path(reference_path), REFERENCE_COLUMNS, LABEL_DOMAINS, messages.keys())
     predictions = load_labels(Path(predictions_path), messages.keys())
     labels = {record_id: (intent, decision) for record_id, (_, intent, decision, _) in reference.items()}
     scores = score_split(labels, predictions)

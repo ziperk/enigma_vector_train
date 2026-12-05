@@ -1,1 +1,7 @@
+**
+!requirements.txt
+!main.py
+!classifier.py
+!support_agent/
+!support_agent/**
 **/__pycache__/

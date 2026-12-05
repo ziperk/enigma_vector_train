@@ -14,6 +14,7 @@ import httpx
 from starlette.background import BackgroundTasks
 
 from .events import KB_ERROR, LOGIN, PROFILE_ERROR
+from .input_guard import HIDDEN, bearer_token
 from .kb_index import KnowledgeIndex
 from .knowledge import KB_TOPICS, kb_card, requested_places, validated_articles
 from .subscriber import PROFILE_INTENTS, profile_event
@@ -55,10 +56,10 @@ def kb_search_turns(context: dict, intent: int, reference_turn: int, scope_turn:
 
 def cache_scope(authorization: str) -> str | None:
     # Только стенд проверяет подпись. exp ограничивает использование уже подтверждённой выдачи.
+    token = bearer_token(authorization)
+    if not token:
+        return None
     try:
-        scheme, token = authorization.split()
-        if scheme.casefold() != "bearer":
-            return None
         _, payload, _ = token.split(".")
         claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
         expires = claims["exp"]
@@ -77,52 +78,59 @@ def index_after_response(index: KnowledgeIndex, scope: str, intent: int, query: 
         logger.warning("kb index failed error_type=%s", type(exc).__name__)
 
 
+async def _lookup_knowledge(client: httpx.AsyncClient, intent: int, context: dict, authorization: str,
+                            kb_index: KnowledgeIndex | None, background: BackgroundTasks | None,
+                            reference_turn: int, scope_turn: int) -> dict:
+    started = monotonic()
+    question = context["message"]
+    turns = kb_search_turns(context, intent, reference_turn, scope_turn)
+    query = " ".join(text for _, text in turns)
+    scope = cache_scope(authorization) if kb_index is not None and len(query) <= 500 and HIDDEN not in query else None
+    if scope is not None:
+        generation = kb_index.generation
+        try:
+            cached = await asyncio.to_thread(kb_index.search, scope, intent, query)
+        except Exception as exc:
+            logger.warning("kb cache search failed error_type=%s", type(exc).__name__)
+            cached = []
+        if cached:
+            event = kb_card(cached, question, intent, query=query, turns=turns)
+            if event["type"] == "card":
+                logger.info("kb source=cache intent=%d ms=%.1f", intent, (monotonic() - started) * 1000)
+                return event
+
+    response = await client.get(f"{STAND_URL}/kb/search", headers={"Authorization": authorization},
+                                params={"q": f"{KB_TOPICS[intent]} {query}"[:500], "limit": 5})
+    response.raise_for_status()
+    body = response.json()
+    articles = body["results"] if isinstance(body, dict) else body
+    if not isinstance(articles, list):
+        raise ValueError("Ожидался список результатов поиска")
+    sources = validated_articles(articles)
+    if sources and scope is not None and background is not None:
+        background.add_task(index_after_response, kb_index, scope, intent, query, sources, generation)
+    logger.info("kb source=stand intent=%d ms=%.1f", intent, (monotonic() - started) * 1000)
+    return kb_card(sources, question, intent, query=query, turns=turns)
+
+
 async def lookup(
     client: httpx.AsyncClient, intent: int, request: str, context: dict,
     authorization: str, *, kb_index: KnowledgeIndex | None = None,
     background: BackgroundTasks | None = None, last_charge: bool = False, reference_turn: int = 0, scope_turn: int = 0,
 ) -> dict:
-    headers = {"Authorization": authorization}
-    question = context["message"]
     in_kb = intent in KB_TOPICS
     error = KB_ERROR if in_kb else PROFILE_ERROR
     path = "/kb/search" if in_kb else "/profile"
     started = monotonic()
     try:
         async with asyncio.timeout(STAND_TIMEOUT):
-            params = None
             if in_kb:
-                scope = cache_scope(authorization) if kb_index is not None else None
-                generation = kb_index.generation if scope is not None else 0
-                turns = kb_search_turns(context, intent, reference_turn, scope_turn)
-                query = " ".join(text for _, text in turns)
-                if len(query) > 500 or "[скрыто]" in query:
-                    scope = None
-                if scope is not None:
-                    try:
-                        cached = await asyncio.to_thread(kb_index.search, scope, intent, query)
-                    except Exception as exc:
-                        logger.warning("kb cache search failed error_type=%s", type(exc).__name__)
-                        cached = []
-                    if cached:
-                        event = kb_card(cached, question, intent, query=query, turns=turns)
-                        if event["type"] == "card":
-                            logger.info("kb source=cache intent=%d ms=%.1f", intent, (monotonic() - started) * 1000)
-                            return event
-                params = {"q": f"{KB_TOPICS[intent]} {query}"[:500], "limit": 5}
-            response = await client.get(f"{STAND_URL}{path}", headers=headers, params=params)
-        response.raise_for_status()
-        if in_kb:
-            body = response.json()
-            articles = body["results"] if isinstance(body, dict) else body
-            if not isinstance(articles, list):
-                raise ValueError("Ожидался список результатов поиска")
-            sources = validated_articles(articles)
-            if sources and scope is not None and background is not None:
-                background.add_task(index_after_response, kb_index, scope, intent, query, sources, generation)
-            logger.info("kb source=stand intent=%d ms=%.1f", intent, (monotonic() - started) * 1000)
-            return kb_card(sources, question, intent, query=query, turns=turns)
-        return profile_event(intent, response.json(parse_float=Decimal), request, question, last_charge=last_charge)
+                return await _lookup_knowledge(client, intent, context, authorization, kb_index, background,
+                                               reference_turn, scope_turn)
+            response = await client.get(f"{STAND_URL}/profile", headers={"Authorization": authorization})
+            response.raise_for_status()
+            return profile_event(intent, response.json(parse_float=Decimal), request, context["message"],
+                                 last_charge=last_charge)
     except httpx.HTTPStatusError as exc:
         logger.warning("stand path=%s http_status=%s", path, exc.response.status_code)
         if exc.response.status_code in (401, 403) and kb_index is not None:

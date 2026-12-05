@@ -135,9 +135,6 @@ button { font-family: inherit; }
 .bal-sub { margin-top: 14px; color: var(--muted); font-size: 14px; }
 
 .t-name { font-size: 16px; font-weight: 700; }
-.t-disc { margin-top: 12px; display: flex; align-items: center; gap: 8px; font-size: 15px; color: #cfcfcf; }
-.t-disc .disc-pct { color: var(--orange); font-size: 30px; font-weight: 700; line-height: 1; }
-.t-note { margin-top: 4px; color: var(--muted2); font-size: 13px; }
 
 .usages { display: flex; gap: 10px; margin-top: 16px; }
 .usage { flex: 1; background: var(--inner); border-radius: 14px; padding: 14px 4px 12px; display: flex; flex-direction: column; align-items: center; }
@@ -148,28 +145,15 @@ button { font-family: inherit; }
 .ring-val span { font-size: 11px; color: #cfcfcf; }
 .usage-cap { margin-top: 10px; font-size: 12px; color: var(--muted); }
 
-.t-links { display: flex; gap: 40px; margin-top: 16px; }
-.lnk { display: flex; align-items: center; gap: 7px; color: var(--orange); font-size: 14px; font-weight: 500; }
-.lnk svg { width: 18px; height: 18px; }
 .t-services {
   display: flex; align-items: center; justify-content: space-between; margin-top: 16px;
   background: var(--inner); border-radius: 12px; padding: 14px 16px; font-size: 14px;
 }
 .t-services svg { width: 18px; height: 18px; }
 
-.duo { display: flex; gap: 12px; margin: 12px 16px 18px; }
-.duo .mini { flex: 1; margin: 0; display: flex; gap: 10px; align-items: flex-start; }
-.mini-ic { font-size: 24px; line-height: 1.2; }
-.mini-ic-img { flex: 0 0 auto; width: 38px; height: 38px; object-fit: contain; display: block; }
-.mini-tt { font-size: 15px; font-weight: 700; }
-.mini-or { color: var(--orange); font-size: 15px; font-weight: 600; }
-.mini-sub { color: var(--muted2); font-size: 13px; margin-top: 2px; }
-
 /* ---------- SUPPORT (точная копия оригинала) ---------- */
 .topbar { display: flex; align-items: center; justify-content: center; padding: 6px 16px 14px; position: relative; }
 .topbar-title { font-size: 18px; font-weight: 600; }
-.topbar-back { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); display: flex; background: none; border: none; color: #fff; cursor: pointer; padding: 0; }
-.topbar-back svg { width: 22px; height: 22px; }
 
 .qna { display: flex; align-items: center; justify-content: space-between; overflow: hidden; }
 .qna-tt { font-size: 18px; font-weight: 700; }
@@ -194,17 +178,10 @@ button { font-family: inherit; }
 .conv-av svg { width: 24px; height: 24px; color: #fff; }
 .conv-av img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; }
 
-.choices { display: flex; gap: 10px; align-self: flex-start; margin: 2px 0 12px; flex-wrap: wrap; }
-.choice-btn {
-  background: var(--orange); color: #fff; border: none; border-radius: 9px;
-  padding: 9px 22px; font-size: 14px; font-weight: 600; cursor: pointer;
-}
-.choice-btn:last-child { background: var(--inner); border: 1px solid var(--track); color: #e8e8e8; }
 .conv-meta { flex: 1; }
 .conv-name { font-size: 16px; font-weight: 700; }
 .conv-status { font-size: 12px; margin-top: 2px; }
 .conv-status.online { color: var(--green); }
-.conv-status.offline { color: var(--muted2); }
 .conv-clear { background: none; border: none; color: var(--muted2); cursor: pointer; font-size: 12px; padding: 4px; }
 
 .chat-body { display: flex; flex-direction: column; padding: 14px 14px 6px; background: var(--bg); }
@@ -220,30 +197,6 @@ button { font-family: inherit; }
 .msg.out .t { color: #f1d8c6; text-align: right; }
 .msg a { text-decoration: underline; word-break: break-all; }
 
-.sources { margin-top: 10px; padding-top: 9px; border-top: 1px solid rgba(255,255,255,0.09); display: flex; flex-wrap: wrap; gap: 6px; }
-.source-chip {
-  display: flex; align-items: center; gap: 5px; background: rgba(243,112,33,0.14);
-  border-radius: 8px; padding: 3px 8px; text-decoration: none; color: inherit;
-}
-.source-chip svg { width: 11px; height: 11px; color: var(--orange); }
-.source-title { font-size: 11px; color: var(--orange); font-weight: 600; }
-.source-meta { font-size: 11px; color: var(--muted); }
-
-.intent-chip {
-  display: inline-flex; align-items: center; gap: 5px; margin: -4px 0 8px;
-  padding: 4px 9px; border-radius: 8px; background: rgba(243,112,33,0.14);
-  font-size: 11px; color: var(--muted); max-width: max-content;
-}
-.intent-chip span { color: var(--orange); font-weight: 600; }
-.intent-chip.out { align-self: flex-end; }   /* под сообщением абонента (справа) */
-.intent-chip.in { align-self: flex-start; }
-
-.msg-action-btn {
-  display: inline-block; margin-top: 10px; padding: 9px 18px; border-radius: 9px;
-  background: var(--orange); color: #fff; font-size: 14px; font-weight: 600;
-  text-decoration: none; cursor: pointer;
-}
-
 .msg-actions { display: flex; gap: 4px; margin: -4px 0 12px; align-self: flex-start; }
 .msg-action {
   display: flex; align-items: center; gap: 4px; background: none; border: none; cursor: pointer;
@@ -251,8 +204,6 @@ button { font-family: inherit; }
 }
 .msg-action svg { width: 13px; height: 13px; }
 .msg-action.done { color: var(--green); }
-.msg-action.rated-good { color: var(--green); }
-.msg-action.rated-bad { color: var(--red); }
 .msg-action:disabled { cursor: default; }
 
 .typing { display: flex; gap: 5px; align-items: center; align-self: flex-start; background: var(--recv); border-radius: 16px; border-top-left-radius: 5px; padding: 14px 16px; margin-bottom: 10px; }
@@ -273,10 +224,8 @@ button { font-family: inherit; }
   padding: 8px 14px; color: #e8e8e8; font-size: 13px; cursor: pointer; max-width: 100%;
   white-space: normal; text-align: left;
 }
-.chip.quick { border-color: var(--orange); color: var(--orange); }
 
 .inputbar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-top: 1px solid var(--line); }
-.input-chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 14px 0; }
 .inputbar input { flex: 1; background: var(--inner); border: 1px solid var(--track); border-radius: 12px; color: #fff; font-size: 14px; outline: none; padding: 11px 14px; }
 .inputbar input::placeholder { color: var(--muted2); }
 .send-btn { flex: 0 0 auto; width: 44px; height: 44px; border-radius: 12px; border: none; background: var(--orange); color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; }
@@ -295,7 +244,6 @@ button { font-family: inherit; }
 .msg-action-btn { display: inline-block; margin-top: 8px; padding: 9px 14px; border-radius: 10px; background: var(--orange); color: #fff !important; border: none; font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none; }
 .msg-action-btn.secondary { background: var(--inner); border: 1px solid var(--orange); color: var(--orange) !important; }
 .msg-actions-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
-.diag-sms-hint { margin-top: 6px; font-size: 12px; color: var(--muted); }
 
 /* ---------- Стенд: вход, карточки, подтверждение услуг ---------- */
 .acct-user { background: none; border: none; color: #fff; cursor: pointer; padding: 0; }

@@ -12,7 +12,7 @@ CHARGE_KINDS = {
     "sms": ("Списания за SMS", r"смс|sms|сообщени\w*"),
     "fee": ("Плата за услуги и тариф", r"тариф\w*|абонплат\w*|подписк\w*"),
 }
-SHORT_CHARGE = re.compile(r"(?:за |по )?(?:звон(?:ок|ки|ков|ка)|вызов\w*|смс|sms|сообщени\w*|тариф\w*|абонплат\w*|подписк\w*)[.!?]?", re.I)
+SHORT_CHARGE = re.compile(r"(?:за |по )?(?:" + "|".join(pattern for _, pattern in CHARGE_KINDS.values()) + r")[.!?]?", re.I)
 
 
 def charges_card(profile: dict, question: str, request: str) -> dict:
@@ -43,12 +43,11 @@ def charges_card(profile: dict, question: str, request: str) -> dict:
             title = CHARGE_KINDS[charge_kind][0].lower()
             return message(f"В доступной детализации не нашёл операции по запросу «{title}». Если списание было, его сможет проверить оператор.", [offer])
         return message("В профиле нет операций с суммами для объяснения списания.", [offer])
+    card = {"type": "card", "title": CHARGE_KINDS[charge_kind][0] if charge_kind else "Операции из детализации",
+            "rows": rows, "buttons": [*buttons.values(), offer]}
     if charge_kind:
-        return {"type": "card", "title": CHARGE_KINDS[charge_kind][0], "rows": rows,
-                "buttons": [*buttons.values(), offer],
-                "follow_up": "Если нужно выяснить причину конкретного списания из списка, позовите оператора."}
-    return {"type": "card", "title": "Операции из детализации", "rows": rows,
-            "buttons": [*buttons.values(), offer]}
+        card["follow_up"] = "Если нужно выяснить причину конкретного списания из списка, позовите оператора."
+    return card
 
 
 def payments_card(profile: dict, question: str) -> dict:

@@ -12,12 +12,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic
 
-from .comparison_report import render, summarize
+from .comparison_report import VARIANTS, render, summarize
 from .comparison_usage import load_prices, official_prices
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "evals/data/classifier_comparison"
-VARIANTS = ("deepseek", "jev_gpt")
 
 
 def read_records(path):

@@ -53,11 +53,11 @@ export async function* runAgent(ctx) {
  * Верните null или { title, text, message } — на главной появится плашка,
  * кнопка которой откроет чат и отправит message от имени абонента.
  */
-export async function proactiveHint({ profile, token }) {
+export async function proactiveHint({ token, signal }) {
   if (AGENT_URL) {
     try {
       const r = await fetch(AGENT_URL.replace(/\/$/, '') + '/proactive', {
-        method: 'POST',
+        method: 'POST', signal,
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: '{}',
       });

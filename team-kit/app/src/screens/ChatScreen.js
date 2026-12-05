@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { runAgent } from '../agent';
-import { asHistoryText, buildRequestHistory } from '../chatHistory';
+import { actionKey, asHistoryText, buildRequestHistory } from '../chatHistory';
 import { redactChatText } from '../chatPrivacy';
 import { chatSecrets, confirmService, getSessionSignal, getToken, handoff, loadChat, saveChat, withToken } from '../stand';
-import { IconBack, IconBot, IconSend, IconCopy, IconCheck } from '../icons';
-import Hourglass from '../components/Hourglass';
+import { IconBack, IconBot, IconSend } from '../icons';
+import ChatMessage from '../components/ChatMessage';
 import ServiceSheet from '../components/ServiceSheet';
 import TopUpSheet from '../components/TopUpSheet';
 
@@ -15,29 +15,25 @@ const now = () => new Date().toLocaleTimeString('ru', { hour: '2-digit', minute:
 let seq = 0;
 const nid = () => `${Date.now()}-${seq++}`;
 
-// **жирный** и [текст](https://…) без HTML-инъекций
-function renderInline(text, keyBase) {
-  const nodes = [];
-  const re = /\*\*(.+?)\*\*|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
-  let last = 0; let m; let i = 0;
-  while ((m = re.exec(text)) !== null) {
-    if (m.index > last) nodes.push(text.slice(last, m.index));
-    if (m[1] !== undefined) nodes.push(<strong key={`${keyBase}-${i}`}>{m[1]}</strong>);
-    else if (m[2] !== undefined) nodes.push(<code key={`${keyBase}-${i}`}>{m[2]}</code>);
-    else nodes.push(<a key={`${keyBase}-${i}`} href={withToken(m[4])} target="_blank" rel="noopener noreferrer">{m[3]}</a>);
-    last = re.lastIndex; i++;
-  }
-  if (last < text.length) nodes.push(text.slice(last));
-  return nodes;
-}
-const formatText = (t) => String(t || '').split('\n').map((line, i) => <p key={i}>{renderInline(line, i)}</p>);
-
 const emptyChat = () => ({ messages: [], persona: 'assistant', usedActions: [] });
-const actionKey = (button) => {
-  if (button.kind === 'handoff') return 'handoff';
-  if (button.kind === 'service') return `service:${Number(button.service_id)}`;
-  return null;
-};
+
+function assistantReply(event) {
+  const { type, text, buttons, classification, dialogue_state } = event;
+  const reply = { role: 'assistant', dialogue_state };
+  switch (type) {
+    case 'message':
+      return { ...reply, text, buttons, classification };
+    case 'card':
+      return { ...reply, buttons, card: {
+        text, title: event.title, rows: event.rows || [],
+        followUp: event.follow_up, collapsibleSources: event.collapsible_sources,
+      } };
+    case 'error':
+      return { ...reply, text, error: true, agentReply: true };
+    default:
+      return null;
+  }
+}
 
 export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProfileChanged }) {
   const [chat, setChat] = useState(() => loadChat() ?? emptyChat());
@@ -55,7 +51,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
   const sessionSignal = getSessionSignal();
 
   useEffect(() => {
-    if (!sessionSignal.aborted) saveChat(messages.filter((m) => !m.steps), persona, usedActions);
+    if (!sessionSignal.aborted) saveChat(messages, persona, usedActions);
   }, [messages, persona, usedActions, sessionSignal]);
   useEffect(() => {
     if (active) endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -75,7 +71,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     actionsRef.current.add(key);
     const next = [...actionsRef.current];
     const current = chatRef.current;
-    saveChat(current.messages.filter((m) => !m.steps), current.persona, next);
+    saveChat(current.messages, current.persona, next);
     setChat((prev) => ({ ...prev, usedActions: next }));
     return true;
   }, []);
@@ -122,7 +118,10 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     setWaiting(true);
     let stepsId = null;
     let answered = false;
-    const closeSteps = () => { if (stepsId) patch(stepsId, (m) => ({ ...m, done: true })); };
+    const closeSteps = () => {
+      if (stepsId) patch(stepsId, (m) => ({ ...m, done: true }));
+      stepsId = null;
+    };
     try {
       const history = buildRequestHistory(chatRef.current.messages, secrets);
       for await (const ev of runAgent({ message: text, history, token: getToken(), signal: sessionSignal })) {
@@ -136,22 +135,16 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
           } else {
             patch(stepsId, (m) => ({ ...m, steps: [...m.steps, ev.label] }));
           }
-        } else if (ev.type === 'message') {
-          closeSteps();
-          answered = true;
-          push({ role: 'assistant', text: ev.text, buttons: ev.buttons, classification: ev.classification, dialogue_state: ev.dialogue_state });
-        } else if (ev.type === 'card') {
-          closeSteps();
-          answered = true;
-          push({ role: 'assistant', card: { followUp: ev.follow_up, text: ev.text, collapsibleSources: ev.collapsible_sources, title: ev.title, rows: ev.rows || [] }, buttons: ev.buttons, dialogue_state: ev.dialogue_state });
         } else if (ev.type === 'handoff') {
           closeSteps();
           await doHandoff(ev, sessionSignal, text);
           return;
-        } else if (ev.type === 'error') {
+        } else {
+          const reply = assistantReply(ev);
+          if (!reply) continue;
           closeSteps();
+          push(reply);
           answered = true;
-          push({ role: 'assistant', error: true, agentReply: true, text: ev.text, dialogue_state: ev.dialogue_state });
         }
       }
       if (!answered && !sessionSignal.aborted) throw new Error('Поток завершился без ответа.');
@@ -255,70 +248,10 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
           </div>
         )}
 
-        {messages.map((m) => {
-          if (m.steps) {
-            return (
-              <div key={m.id} className="diag-steps">
-                {m.steps.map((label, i) => {
-                  const active = !m.done && i === m.steps.length - 1;
-                  return (
-                    <div key={i} className={'diag-step' + (active ? '' : ' done')}>
-                      {active ? <Hourglass /> : <span className="tick">✓</span>}<span>{label}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            );
-          }
-          const cardRows = m.card?.rows.map((r, i) => (
-            <div key={i} className="kv-row"><span>{r.label}</span><b>{r.value}</b></div>
-          ));
-          const isUser = m.role === 'user';
-          return (
-            <React.Fragment key={m.id}>
-              <div className={'msg ' + (isUser ? 'out' : 'in') + (m.error ? ' err' : '') + (m.system ? ' sys' : '')}>
-                {m.card ? (
-                  <div className="kv-card">
-                    {m.card.text && formatText(m.card.text)}
-                    {m.card.collapsibleSources ? (
-                      <details><summary>Источники ответа</summary>{cardRows}</details>
-                    ) : (
-                      <>{m.card.title && <div className="kv-title">{m.card.title}</div>}{cardRows}</>
-                    )}
-                    {!m.card.collapsibleSources && m.card.followUp && <p className="kv-follow-up">{m.card.followUp}</p>}
-                  </div>
-                ) : formatText(m.text)}
-                {m.classification && (
-                  <div><small>
-                    topic={m.classification.topic} · intent_id={m.classification.intent_id} · decision={m.classification.decision}
-                  </small></div>
-                )}
-                {m.buttons && m.buttons.length > 0 && (
-                  <div className="msg-actions-row">
-                    {m.buttons.map((b, i) => {
-                      const used = usedActions.includes(actionKey(b));
-                      return (
-                        <button key={i} className={'msg-action-btn' + (i > 0 ? ' secondary' : '')}
-                          disabled={used || (busy && b.kind !== 'link')} onClick={() => onButton(b)}>
-                          {used ? (b.kind === 'handoff' ? 'Запрос оператору отправлен' : 'Запрос по услуге отправлен') : b.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-                <span className="t">{m.time}</span>
-              </div>
-              {!isUser && !m.system && (
-                <div className="msg-actions">
-                  <button className={'msg-action' + (copiedId === m.id ? ' done' : '')} onClick={() => copy(m)}>
-                    {copiedId === m.id ? <IconCheck /> : <IconCopy />}
-                    {copiedId === m.id ? 'Скопировано' : 'Копировать'}
-                  </button>
-                </div>
-              )}
-            </React.Fragment>
-          );
-        })}
+        {messages.map((message) => (
+          <ChatMessage key={message.id} message={message} busy={busy} usedActions={usedActions}
+            copied={copiedId === message.id} onCopy={() => copy(message)} onButton={onButton} />
+        ))}
 
         {waiting && <div className="typing"><span /><span /><span /></div>}
         <div ref={endRef} />

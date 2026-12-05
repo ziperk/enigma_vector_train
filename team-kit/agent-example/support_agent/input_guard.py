@@ -45,6 +45,11 @@ def _normalize(text: str) -> str:
                    if char in "\t\r\n" or unicodedata.category(char) not in ("Cc", "Cf"))
 
 
+def bearer_token(authorization: str) -> str | None:
+    match = re.fullmatch(r"Bearer +([A-Za-z0-9._~+/=-]+)", authorization, re.I)
+    return match[1] if match else None
+
+
 def redact_chat_text(text: str, bearer: str | None = None) -> str:
     text = _normalize(text)
     if bearer:

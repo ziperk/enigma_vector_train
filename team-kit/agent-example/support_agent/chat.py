@@ -1,19 +1,18 @@
 """Обработка реплики и последовательность событий чата."""
 
-import re
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 
 import httpx
 from starlette.background import BackgroundTasks
 
-from classifier import ClassificationUnavailable, classify, model_context
+from classifier import ClassificationUnavailable, classify
 
-from .classification_prompt import Classification
+from .classification_prompt import Classification, model_context
 from .conversation import choose_topic, resolve_turn, selected_read_topic
 from .dialogue import READ_OFFERS, TOPIC_NAMES, TOPIC_QUESTIONS
 from .events import RETRY_LATER, CLARIFY, LOGIN, avoid_repeat, clarification
-from .input_guard import SubscriberMessage, redact_chat_text
+from .input_guard import SubscriberMessage, bearer_token, redact_chat_text
 from .kb_index import KnowledgeIndex
 from .knowledge import explicit_places
 from .replies import render_reply
@@ -43,17 +42,17 @@ def ask_for_request(state: dict | None) -> dict:
 
 async def handle(request: str, history: list[dict], authorization: str,
                  kb_index: KnowledgeIndex, background: BackgroundTasks, *, model_client: httpx.AsyncClient) -> AsyncIterator[dict]:
-    auth = re.fullmatch(r"(?i)Bearer +([A-Za-z0-9._~+/=-]+)", authorization)
-    if not auth:
+    token = bearer_token(authorization)
+    if not token:
         yield LOGIN
         return
 
     yield {"type": "status", "label": "Определяю тему обращения…"}
     parsed = SubscriberMessage.parse(request)
-    subscriber = SubscriberMessage(redact_chat_text(parsed.text, auth[1]), parsed.filtered)
-    request = redact_chat_text(request, auth[1])
-    history = [{**turn, "content": redact_chat_text(turn["content"], auth[1])} for turn in history]
-    context = model_context(subscriber, history, auth[1])
+    subscriber = SubscriberMessage(redact_chat_text(parsed.text, token), parsed.filtered)
+    request = redact_chat_text(request, token)
+    history = [{**turn, "content": redact_chat_text(turn["content"], token)} for turn in history]
+    context = model_context(subscriber, history, token)
     events = plan_turn(subscriber, request, history, context, authorization, kb_index, background,
                        model_client=model_client)
     async with aclosing(events):

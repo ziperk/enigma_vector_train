@@ -12,14 +12,12 @@ from .classification_prompt import (
     CRITERIA, HISTORY_RULES, INTENTS, JEV_CHECKS, JEV_GOALS, JEV_QUESTIONS, RULES, TRUST_RULES,
     Classification, ContextualClassification,
 )
-from .conversation import READ_TOPIC_IDS, selected_read_topic
+from .conversation import ACCOUNT_TOPIC_IDS, READ_TOPIC_IDS, selected_read_topic
 from .dialogue import READ_OFFERS, TOPIC_NAMES, choice_question
 from .knowledge import KB_TOPICS
 
 
 logger = logging.getLogger("uvicorn.error")
-# Проверенные суммы, объёмы и даты по лицевому счёту берутся из профиля.
-_ACCOUNT_FACTS = {2, 4, 5, 12, 13, 15}
 _SCOPE_CHOICES = {
     **{str(i): name for i, name in enumerate(TOPIC_NAMES) if i},
     "10": "Географическое условие: страна, регион, место пребывания вне домашней сети, условия поездки.",
@@ -60,28 +58,11 @@ def _record_usage(raw: dict, usage: dict) -> None:
         usage["cost"] = cost
 
 
-def _chat_route(data: dict, schema: type[Classification]) -> Classification:
-    choices = data.get("choices")
-    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
-        raise ValueError("Ожидался один результат классификации")
-    choice = choices[0]
-    reply = choice.get("message")
-    if choice.get("finish_reason", "stop") != "stop" or not isinstance(reply, dict):
-        raise ValueError("Модель не завершила ответ с классификацией")
-    if (reply.get("role", "assistant") != "assistant" or reply.get("refusal") not in (None, "")
-            or reply.get("tool_calls") not in (None, []) or reply.get("function_call") is not None):
-        raise ValueError("Ожидался текстовый ответ ассистента с классификацией")
-    content = reply.get("content")
-    if not isinstance(content, str):
-        raise ValueError("Классификация должна быть закодирована в строке JSON")
-    return schema.model_validate(json.loads(content, object_pairs_hook=_unique_keys))
-
-
 def _resolve_sources(route: Classification, state: dict) -> None:
     if not isinstance(route, ContextualClassification) or route.topic != "motif" or route.decision == "handoff":
         return
     alternate = route.alternative_intent
-    if route.intent_id not in _ACCOUNT_FACTS or alternate not in KB_TOPICS:
+    if route.intent_id not in ACCOUNT_TOPIC_IDS or alternate not in KB_TOPICS:
         return
     if route.dialogue_act not in ("new_request", "followup", "ambiguous", "correction"):
         return
@@ -105,7 +86,7 @@ def needs_focus_check(context: dict) -> bool:
     if previous == context["message"]:
         return False
     active = state.get("active_intent")
-    if state.get("alternative_intent") or active in _ACCOUNT_FACTS:
+    if state.get("alternative_intent") or active in ACCOUNT_TOPIC_IDS:
         return True
     return bool(active in KB_TOPICS and previous and history[-1]["role"] == "assistant"
                 and not state.get("pending_question"))
@@ -119,7 +100,7 @@ def apply_focus(route: Classification, focus: int | None, state: dict) -> Classi
         # Абонент явно исключил справочное ограничение. Из двух распознанных целей осталась личная.
         pair = (route.intent_id, route.alternative_intent)
         if route.dialogue_act == "ambiguous" and any(candidate in KB_TOPICS for candidate in pair):
-            account = next((candidate for candidate in pair if candidate in _ACCOUNT_FACTS), None)
+            account = next((candidate for candidate in pair if candidate in ACCOUNT_TOPIC_IDS), None)
             if account is not None:
                 return route.model_copy(update={"intent_id": account, "decision": "self",
                                                 "dialogue_act": "correction", "alternative_intent": None})
@@ -127,16 +108,16 @@ def apply_focus(route: Classification, focus: int | None, state: dict) -> Classi
     previous = state["active_intent"]
     options = (previous, state.get("alternative_intent"))
     if options[1]:
-        if (focus in options and focus in _ACCOUNT_FACTS | KB_TOPICS.keys()
+        if (focus in options and focus in READ_TOPIC_IDS
                 and (route.intent_id in options or route.dialogue_act in ("unanswered", "ambiguous"))):
             return route.model_copy(update={"topic": "motif", "intent_id": focus, "decision": "self",
                                             "dialogue_act": "correction", "alternative_intent": None})
     elif previous in KB_TOPICS and focus == previous and route.dialogue_act == "ambiguous":
         pair = (route.intent_id, route.alternative_intent)
-        if previous in pair and any(candidate in _ACCOUNT_FACTS for candidate in pair):
+        if previous in pair and any(candidate in ACCOUNT_TOPIC_IDS for candidate in pair):
             return route.model_copy(update={"intent_id": previous, "decision": "self", "dialogue_act": "followup",
                                             "reference_turn": 1, "alternative_intent": None})
-    elif (previous in _ACCOUNT_FACTS and route.intent_id == previous and focus in KB_TOPICS
+    elif (previous in ACCOUNT_TOPIC_IDS and route.intent_id == previous and focus in KB_TOPICS
           and route.dialogue_act in ("correction", "new_request", "followup")):
         route = route.model_copy(update={"alternative_intent": focus})
         _resolve_sources(route, state)
@@ -153,7 +134,7 @@ def focus_clarification(focus: int | None, context: dict) -> Classification | No
             # Используем тот же маршрут и исходный вопрос, что при нажатии кнопки выбора.
             return selected_read_topic(TOPIC_NAMES[focus], context)
         return None
-    if focus in KB_TOPICS and previous in _ACCOUNT_FACTS and focus != previous:
+    if focus in KB_TOPICS and previous in ACCOUNT_TOPIC_IDS and focus != previous:
         return ContextualClassification(topic="motif", intent_id=previous, decision="clarify",
                                         dialogue_act="ambiguous", alternative_intent=focus)
     return None
@@ -235,7 +216,7 @@ def _check_confidence(route: Classification, answers: dict, threshold: float, de
             return
         # У первого запроса к профилю нет прежней темы, с которой его можно перепутать.
         # В обоих случаях проверяем уверенность в теме, классе и решении.
-        first_lookup = previous_intent is None and route.intent_id in _ACCOUNT_FACTS
+        first_lookup = previous_intent is None and route.intent_id in ACCOUNT_TOPIC_IDS
         same_lookup = route.intent_id == previous_intent and route.dialogue_act != "new_request"
         resolved_lookup = (route.topic == "motif" and route.decision == "self" and (first_lookup or same_lookup)
                            and route.dialogue_act in ("new_request", "followup", "correction"))
@@ -316,7 +297,7 @@ class ModelProvider:
                         "оборудование, выбери соответствующее условие. Прямо отвергнутое условие исключи. "
                         "Запрос текущего показателя сам по себе, подтверждение или повтор — none.")
         questions = {"focus": {"type": "choice", "criteria": options, "instructions": question + " " + TRUST_RULES}}
-        if not second and first in _ACCOUNT_FACTS:
+        if not second and first in ACCOUNT_TOPIC_IDS:
             questions["discarded"] = {
                 "type": "choice",
                 "criteria": {
@@ -407,9 +388,9 @@ class ModelProvider:
                 if self.reasoning_effort:
                     body.pop("temperature")
                     body["reasoning_effort"] = self.reasoning_effort
-            data = await self._post(client, "chat/completions", body, usage,
-                                    retry_connect=retry_connect and "dialogue_state" in context)
-            route = _chat_route(data, schema)
+            labels = await self.complete_json(client, body, usage, allow_missing_finish=True,
+                                              retry_connect=retry_connect and "dialogue_state" in context)
+            route = schema.model_validate(labels)
             _resolve_sources(route, context.get("dialogue_state", {}))
         if isinstance(route, ContextualClassification):
             if route.dialogue_act in ("new_request", "correction") and route.topic != "motif" and route.intent_id != 0:
@@ -426,6 +407,30 @@ class ModelProvider:
             if route.dialogue_act in ("new_request", "ambiguous", "close"):
                 route.reference_turn = 0
         return route
+
+    async def complete_json(self, client: httpx.AsyncClient, body: dict, usage: dict, *,
+                            allow_missing_finish: bool = False, retry_connect: bool = False) -> dict:
+        """Принять единственный текстовый JSON-ответ без вызовов инструментов."""
+        data = await self._post(client, "chat/completions", body, usage, retry_connect=retry_connect)
+        choices = data.get("choices")
+        if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+            raise ValueError("Ожидался один результат модели")
+        choice = choices[0]
+        # Часть совместимых шлюзов опускает finish_reason в ответах классификатора.
+        finish = choice.get("finish_reason", "stop" if allow_missing_finish else None)
+        reply = choice.get("message")
+        if finish != "stop" or not isinstance(reply, dict):
+            raise ValueError("Модель не завершила ответ")
+        if (reply.get("role", "assistant") != "assistant" or reply.get("refusal") not in (None, "")
+                or reply.get("tool_calls") not in (None, []) or reply.get("function_call") is not None):
+            raise ValueError("Ожидался текстовый ответ ассистента")
+        content = reply.get("content")
+        if not isinstance(content, str):
+            raise ValueError("Ответ модели должен быть строкой JSON")
+        result = json.loads(content, object_pairs_hook=_unique_keys)
+        if not isinstance(result, dict):
+            raise ValueError("Ожидался объект JSON")
+        return result
 
     async def _post(self, client: httpx.AsyncClient, path: str, body: dict, usage: dict,
                     *, retry_connect: bool = False) -> dict:

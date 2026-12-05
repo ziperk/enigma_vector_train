@@ -8,7 +8,8 @@ from .events import CLARIFY, message
 from .knowledge import KB_TOPICS
 
 
-READ_TOPIC_IDS = {2, 4, 5, 12, 13, 15, *KB_TOPICS}
+ACCOUNT_TOPIC_IDS = {2, 4, 5, 12, 13, 15}
+READ_TOPIC_IDS = ACCOUNT_TOPIC_IDS | KB_TOPICS.keys()
 OPTION_LABELS = ({"1", "первое", "первый вариант"}, {"2", "второе", "второй вариант"})
 
 

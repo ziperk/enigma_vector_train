@@ -14,7 +14,7 @@ from .dialogue import TOPIC_NAMES
 from .events import LOGIN
 from .input_guard import HIDDEN, has_control_text, redact_chat_text
 from .kb_index import search_terms
-from .model_providers import ModelProvider, _unique_keys, fallback_provider, primary_provider
+from .model_providers import ModelProvider, fallback_provider, primary_provider
 from .profile_wording import FIELDS, fill_profile_marker, profile_markers
 
 
@@ -298,13 +298,8 @@ async def _generate_reply(provider: ModelProvider, client: httpx.AsyncClient, ev
     if provider.model.lower().split("/")[-1].startswith("deepseek"):
         body.update(thinking={"type": "disabled"}, temperature=0, max_tokens=300)
     async with asyncio.timeout(WRITER_REQUEST_TIMEOUT):
-        raw = await provider._post(client, "chat/completions", body, usage)
-    choice = raw["choices"][0]
-    message = choice["message"]
-    if (choice.get("finish_reason") != "stop" or message.get("role", "assistant") != "assistant"
-            or message.get("refusal") or message.get("tool_calls") or message.get("function_call")):
-        raise InvalidReply("invalid_choice")
-    return _apply(event, plan, fact, json.loads(message["content"], object_pairs_hook=_unique_keys))
+        answer = await provider.complete_json(client, body, usage)
+    return _apply(event, plan, fact, answer)
 
 
 async def render_reply(client: httpx.AsyncClient, event: dict, context: dict) -> dict:

@@ -173,13 +173,16 @@ def _plain(text: str) -> str:
     return " ".join(text.replace("[", "(").replace("]", ")").split())
 
 
+def _balanced(text: str) -> bool:
+    return text.count("(") == text.count(")") and text.count("«") == text.count("»") and text.count('"') % 2 == 0
+
+
 def _sentences(line: str) -> list[str]:
     sentences = []
     start = 0
     for boundary in _SENTENCE_BOUNDARY.finditer(line):
         sentence = line[start:boundary.start()]
-        if (_ABBREVIATION.search(sentence) or sentence.count("(") != sentence.count(")")
-                or sentence.count("«") != sentence.count("»") or sentence.count('"') % 2):
+        if _ABBREVIATION.search(sentence) or not _balanced(sentence):
             continue
         sentences.append(sentence)
         start = boundary.end()
@@ -225,7 +228,7 @@ def _passages(text: str) -> list[tuple[str, tuple[str, ...]]]:
                 flush()
                 numbered = False
             item = _plain(line[bullet.end():])
-            if item.count("(") == item.count(")") and item.count("«") == item.count("»") and not item.count('"') % 2:
+            if _balanced(item):
                 steps.append(item)
             continue
         flush(complete=not step)
@@ -242,8 +245,7 @@ def _passages(text: str) -> list[tuple[str, tuple[str, ...]]]:
             apn = _APN_SETTING.search(fact) or ("apn" in fact.casefold() and "." in fact)
             if ((len(fact.split()) >= 2 or apn) and len(fact) <= 420
                     and (fact.endswith((".", "!", "?", ")", "»")) or bullet or apn or len(sentences) == 1)
-                    and fact.count("(") == fact.count(")") and fact.count("«") == fact.count("»")
-                    and fact.count('"') % 2 == 0 and not has_control_text(fact)):
+                    and _balanced(fact) and not has_control_text(fact)):
                 facts.append(fact)
         if (1 < len(facts) <= _MAX_STEPS and sum(map(len, facts)) <= _MAX_GUIDE_TEXT
                 and not _OPTION_HEADING.search(heading) and all(_ACTION.match(fact) for fact in facts)):
@@ -312,6 +314,7 @@ def _answer_parts(article: dict, question: str, query: str, intent: int, places:
     needs_price = bool(_PRICE_QUESTION.search(question))
     price_units = {unit for unit, regex in _PRICE_UNITS.items() if regex.search(question)} if needs_price else set()
     settings = terms & _EXPLICIT_SETTINGS if intent == 11 else set()
+    required_terms = settings | (terms & {"безлимит", "покрытие", "автоматически", "отключение", "включение"})
     label = f"{article['title']} {article.get('section', '')}"
     label_terms = _ranking_terms(label)
     asks_cause = bool(re.search(r"\b(?:почему|из-за чего|по какой причине)\b", question, re.I))
@@ -356,12 +359,11 @@ def _answer_parts(article: dict, question: str, query: str, intent: int, places:
             has_cost = _MONEY.search(text) or re.search(r"\bбесплатн", text, re.I)
             if not general_outage and (not price_units <= found_units or not (statuses or has_cost)):
                 continue
-        if not settings <= found | heading_terms | label_terms:
+        if not required_terms <= found | heading_terms | label_terms:
             continue
         overlap = terms & found
         topic = terms & (heading_terms | label_terms)
-        facets = terms & {"безлимит", "покрытие", "автоматически", "отключение", "включение"}
-        if facets <= found | heading_terms | label_terms and (overlap or topic or places):
+        if overlap or topic or places:
             candidates.append((2 * len(overlap) + len(topic) + 3 * len(places & found), len(passage), pos))
     if not candidates:
         return []
@@ -379,12 +381,12 @@ def _render_passage(title, question, passages, scopes, pos, terms) -> list[str]:
         details.append(part[0])
     if "apn" in terms and len(best) == 1:
         # У таблиц точек доступа исключение часто указано рядом со значением в скобках.
-        matches = [match for match in _QUALIFIED_APN.finditer(best[0])
-                   if (_ranking_terms(question) - {"apn", "настрой"}) & _ranking_terms(match[2])]
+        qualified = list(_QUALIFIED_APN.finditer(best[0]))
+        requested = _ranking_terms(question) - {"apn", "настрой"}
+        matches = [match for match in qualified if requested & _ranking_terms(match[2])]
         if len(matches) == 1:
             best = (f"APN: {matches[0][1]} ({matches[0][2]}).",)
-        elif (standard := _APN_SETTING.search(best[0])) and _QUALIFIED_APN.search(best[0]):
-            qualified = list(_QUALIFIED_APN.finditer(best[0]))
+        elif qualified and (standard := _APN_SETTING.search(best[0])):
             default = standard[0].split(":")[-1].strip()
             if re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", default, re.I) and all(
                     match[1] != default for match in qualified):
@@ -425,20 +427,19 @@ def _availability(text: str):
 
 
 def _conflicting_availability(articles: list[dict], destinations: set[str]) -> bool:
-    for destination in destinations:
-        by_service = {}
-        for article in articles:
-            label = _place_terms(f"{article['title']} {article.get('section', '')}")
-            passages = _passages(article["text"])
-            for (_, passage), locations in zip(passages, _passage_locations(passages, label, destinations)):
-                for fact in passage:
-                    if (destination not in locations | _place_terms(fact)
-                            or re.search(r"\b(?:если|при|кроме|только)\b", fact, re.I)):
-                        continue
-                    for service, negative in _availability(fact):
-                        by_service.setdefault(service, set()).add(negative)
-        if any(len(values) > 1 for values in by_service.values()):
-            return True
+    status_by_place = {}
+    for article in articles:
+        label = _place_terms(f"{article['title']} {article.get('section', '')}")
+        passages = _passages(article["text"])
+        for (_, passage), locations in zip(passages, _passage_locations(passages, label, destinations)):
+            for fact in passage:
+                if re.search(r"\b(?:если|при|кроме|только)\b", fact, re.I):
+                    continue
+                places = destinations & (locations | _place_terms(fact))
+                for service, negative in _availability(fact):
+                    for place in places:
+                        if status_by_place.setdefault((place, service), negative) != negative:
+                            return True
     return False
 
 

@@ -385,6 +385,34 @@ test('retrying a handoff after refresh preserves the session signal, URL and san
   expect(result.ticket_id).toBe('ticket-42');
 });
 
+test('parallel requests with an expired token share a refresh, including a late 401', async () => {
+  stand.getProfile.mockRestore();
+  const ok = (body) => ({ ok: true, json: async () => body });
+  const expired = { ok: false, status: 401, json: async () => ({ code: 10121 }) };
+  global.fetch.mockResolvedValueOnce(ok({ access_token: 'before', refresh_token: 'refresh' }));
+  await stand.login('9000000001', 'test');
+  global.fetch.mockClear();
+
+  let resolveLate;
+  const late = new Promise((resolve) => { resolveLate = resolve; });
+  global.fetch
+    .mockResolvedValueOnce(expired)
+    .mockResolvedValueOnce(expired)
+    .mockReturnValueOnce(late)
+    .mockImplementation(async (url, options) => {
+      if (url.endsWith('/oauth/token')) return ok({ access_token: 'after', refresh_token: 'next' });
+      expect(options.headers.Authorization).toBe('Bearer after');
+      return ok({ balance: 42 });
+    });
+  const first = stand.getProfile();
+  const second = stand.getProfile();
+  const last = stand.getProfile();
+  expect(await Promise.all([first, second])).toEqual([{ balance: 42 }, { balance: 42 }]);
+  resolveLate(expired);
+  expect(await last).toEqual({ balance: 42 });
+  expect(global.fetch.mock.calls.filter(([url]) => url.endsWith('/oauth/token'))).toHaveLength(1);
+});
+
 test('shows which field the stand rejected when transferring a chat', async () => {
   const response = { detail: [{ loc: ['body', 'intent'], msg: 'Invalid intent', input: 'test-token' }] };
   global.fetch.mockResolvedValueOnce({ ok: false, status: 422, json: async () => response });
