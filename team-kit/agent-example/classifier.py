@@ -16,7 +16,8 @@ logger = logging.getLogger("uvicorn.error")
 JEV_TIMEOUT = 2.0
 HANDLER_RESERVE = 1.0
 DEFAULT_MIN_CONFIDENCE = 0.75
-BATCH_ATTEMPTS = 3
+PROVIDER_ATTEMPTS = 4
+CHAT_RETRY_DELAY = 0.1
 BATCH_TIMEOUT = 5.0
 BATCH_CONCURRENCY = 3
 
@@ -52,6 +53,10 @@ def _provider_error_code(response: httpx.Response) -> str:
     return "unknown"
 
 
+def _retryable_status(status: int) -> bool:
+    return status in (408, 429) or 500 <= status < 600
+
+
 async def classify(client: httpx.AsyncClient, context: dict, *, deadline: float | None = None) -> Classification:
     """Выбрать маршрут чата, оставив часть общего времени на запрос к стенду."""
     cutoff = deadline - HANDLER_RESERVE if deadline is not None else monotonic() + 5
@@ -61,40 +66,53 @@ async def classify(client: httpx.AsyncClient, context: dict, *, deadline: float 
     min_confidence = _min_confidence() if fallback is not None else None
     reason = "none"
     for provider in providers:
-        start = monotonic()
-        end = min(cutoff, start + JEV_TIMEOUT) if provider is primary and fallback is not None else cutoff
-        if end <= start:
+        provider_start = monotonic()
+        end = min(cutoff, provider_start + JEV_TIMEOUT) if provider is primary and fallback is not None else cutoff
+        if end <= provider_start:
             reason = "budget"
             break
-        usage = {}
-        result = None
-        try:
-            result = await asyncio.wait_for(
-                provider.predict(client, context, usage, min_confidence=min_confidence), end - start
-            )
-            if monotonic() >= end:
-                result = None
-                raise TimeoutError
-        except (TimeoutError, httpx.TimeoutException):
-            reason = "timeout"
-        except httpx.HTTPStatusError as exc:
-            reason = "provider_error"
-            logger.info("classification provider=%s http_status=%s error_code=%s",
-                        provider.source, exc.response.status_code, _provider_error_code(exc.response))
-        except (httpx.HTTPError, httpx.InvalidURL) as exc:
-            reason = "provider_error"
-            logger.info("classification provider=%s error_type=%s", provider.source, type(exc).__name__)
-        except LowConfidence:
-            reason = "low_confidence"
-        except (ValueError, KeyError, IndexError, TypeError, RecursionError):
-            reason = "invalid_response"
-        logger.info("classification attempt=%s success=%s reason=%s ms=%.1f "
-                    "prompt_tokens=%s completion_tokens=%s cost=%s",
-                    provider.source, result is not None, reason, (monotonic() - start) * 1000,
-                    usage.get("prompt_tokens"), usage.get("completion_tokens"), usage.get("cost"))
-        if result is not None:
-            logger.info("classification source=%s reason=%s", provider.source, reason)
-            return result
+        for attempt in range(1, PROVIDER_ATTEMPTS + 1):
+            start = monotonic()
+            if end <= start:
+                break
+            usage = {}
+            result = None
+            retryable = False
+            try:
+                result = await asyncio.wait_for(
+                    provider.predict(client, context, usage, min_confidence=min_confidence), end - start
+                )
+                if monotonic() >= end:
+                    result = None
+                    raise TimeoutError
+            except (TimeoutError, httpx.TimeoutException):
+                reason = "timeout"
+            except httpx.HTTPStatusError as exc:
+                reason = "provider_error"
+                status = exc.response.status_code
+                retryable = _retryable_status(status)
+                logger.info("classification provider=%s http_status=%s error_code=%s",
+                            provider.source, status, _provider_error_code(exc.response))
+            except (httpx.HTTPError, httpx.InvalidURL) as exc:
+                reason = "provider_error"
+                retryable = isinstance(exc, httpx.TransportError)
+                logger.info("classification provider=%s error_type=%s", provider.source, type(exc).__name__)
+            except LowConfidence:
+                reason = "low_confidence"
+            except (ValueError, KeyError, IndexError, TypeError, RecursionError):
+                reason = "invalid_response"
+            logger.info("classification attempt=%s success=%s reason=%s ms=%.1f "
+                        "prompt_tokens=%s completion_tokens=%s cost=%s attempt_number=%s/%s",
+                        provider.source, result is not None, reason, (monotonic() - start) * 1000,
+                        usage.get("prompt_tokens"), usage.get("completion_tokens"), usage.get("cost"),
+                        attempt, PROVIDER_ATTEMPTS)
+            if result is not None:
+                logger.info("classification source=%s reason=%s", provider.source, reason)
+                return result
+            delay = CHAT_RETRY_DELAY * 2 ** (attempt - 1)
+            if not retryable or attempt == PROVIDER_ATTEMPTS or monotonic() + delay >= end:
+                break
+            await asyncio.sleep(delay)
     logger.info("classification source=none reason=%s", reason)
     raise ClassificationUnavailable("Нет валидной классификации")
 
@@ -106,7 +124,7 @@ async def classify_messages(messages: Mapping[str, str]) -> dict[str, tuple[str,
 
     async def predict_one(record_id: str, text: str) -> tuple[str, str]:
         async with slots:
-            for attempt in range(1, BATCH_ATTEMPTS + 1):
+            for attempt in range(1, PROVIDER_ATTEMPTS + 1):
                 try:
                     context = model_context(text, [])
                     route = await asyncio.wait_for(primary.predict(client, context, {}), BATCH_TIMEOUT)
@@ -114,14 +132,14 @@ async def classify_messages(messages: Mapping[str, str]) -> dict[str, tuple[str,
                 except httpx.HTTPStatusError as error:
                     status = error.response.status_code
                     reason = f"HTTP {status}"
-                    retryable = status == 429 or status >= 500
+                    retryable = _retryable_status(status)
                 except (httpx.TransportError, TimeoutError) as error:
                     reason = type(error).__name__
                     retryable = True
                 except (ValueError, KeyError, TypeError, IndexError, httpx.InvalidURL):
                     reason = "неверная конфигурация или некорректный ответ модели"
                     retryable = False
-                if not retryable or attempt == BATCH_ATTEMPTS:
+                if not retryable or attempt == PROVIDER_ATTEMPTS:
                     raise RuntimeError(f"{record_id}: {reason}") from None
                 await asyncio.sleep(2 ** (attempt - 1))
 

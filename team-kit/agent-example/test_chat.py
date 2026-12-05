@@ -15,6 +15,7 @@ from support_agent.events import CLARIFY, LOGIN, PROFILE_ERROR
 class ChatTests(unittest.TestCase):
     def setUp(self):
         self.calls = []
+        self.provider_failures = {}
         self.timeout = False
         self.confidences = {}
         self.enterContext(patch.dict(os.environ, FALLBACK_LLM_BASE_URL="", FALLBACK_LLM_MODEL="",
@@ -30,7 +31,17 @@ class ChatTests(unittest.TestCase):
         self.enterContext(patch.object(stand, "STAND_URL", "https://stand.test"))
         client = httpx.AsyncClient
         self.enterContext(patch.object(httpx, "AsyncClient", side_effect=lambda **kw:
-            client(transport=httpx.MockTransport(self.respond), **kw)))
+            client(transport=httpx.MockTransport(self.respond_with_failures), **kw)))
+
+    def respond_with_failures(self, request):
+        response = self.respond(request)
+        failures = self.provider_failures.get(request.url.path)
+        if not failures:
+            return response
+        failure = failures.pop(0)
+        if isinstance(failure, httpx.TransportError):
+            raise failure
+        return httpx.Response(failure)
 
     def respond(self, request):
         self.calls.append(request.url.path)
@@ -98,6 +109,36 @@ class ChatTests(unittest.TestCase):
         self.enable_backup()
         self.timeout = True
         self.assertEqual(self.ask("Баланс")["title"], "Ваш счёт")
+        self.assertEqual(self.calls, ["/v1/systemone", "/v1/chat/completions", "/profile"])
+
+    def test_primary_recovers_on_third_retry(self):
+        self.enable_backup()
+        self.provider_failures["/v1/systemone"] = [503, 429, 502]
+        with patch("classifier.CHAT_RETRY_DELAY", 0):
+            self.assertEqual(self.ask("Баланс")["title"], "Ваш счёт")
+        self.assertEqual(self.calls, ["/v1/systemone"] * 4 + ["/profile"])
+
+    def test_fallback_retries_after_primary_exhausts_retries(self):
+        self.enable_backup()
+        self.provider_failures["/v1/systemone"] = [503] * 5
+        self.provider_failures["/v1/chat/completions"] = [httpx.ConnectError("unavailable")]
+        with patch("classifier.CHAT_RETRY_DELAY", 0):
+            self.assertEqual(self.ask("Баланс")["title"], "Ваш счёт")
+        self.assertEqual(self.calls, ["/v1/systemone"] * 4 + ["/v1/chat/completions"] * 2 + ["/profile"])
+
+    def test_fallback_exhausts_retries_after_primary_auth_error(self):
+        self.enable_backup()
+        self.provider_failures["/v1/systemone"] = [401]
+        self.provider_failures["/v1/chat/completions"] = [503] * 5
+        with patch("classifier.CHAT_RETRY_DELAY", 0):
+            self.assertEqual(self.ask("Баланс"), CLARIFY)
+        self.assertEqual(self.calls, ["/v1/systemone"] + ["/v1/chat/completions"] * 4)
+
+    def test_primary_uses_fallback_when_retry_delay_exceeds_budget(self):
+        self.enable_backup()
+        self.provider_failures["/v1/systemone"] = [503]
+        with patch("classifier.CHAT_RETRY_DELAY", 3):
+            self.assertEqual(self.ask("Баланс")["title"], "Ваш счёт")
         self.assertEqual(self.calls, ["/v1/systemone", "/v1/chat/completions", "/profile"])
 
     def test_confidence_uses_backup_below_threshold(self):
