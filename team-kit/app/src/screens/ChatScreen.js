@@ -1,12 +1,15 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { runAgent } from '../agent';
-import { getToken, handoff, withToken } from '../stand';
+import { getSessionSignal, getToken, handoff, loadChat, saveChat, withToken } from '../stand';
 import { IconBack, IconBot, IconSend, IconCopy, IconCheck } from '../icons';
 import Hourglass from '../components/Hourglass';
 import ServiceSheet from '../components/ServiceSheet';
 import TopUpSheet from '../components/TopUpSheet';
 
 const SUGGESTED = ['Не работает интернет', 'Почему списались деньги?', 'Сколько у меня осталось ГБ?'];
+const MAX_MESSAGE_LENGTH = 4000;
+const MAX_TURN_LENGTH = 8000;
+const MAX_HISTORY_LENGTH = 200;
 const now = () => new Date().toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
 let seq = 0;
 const nid = () => `${Date.now()}-${seq++}`;
@@ -32,44 +35,62 @@ const formatText = (t) => String(t || '').split('\n').map((line, i) => <p key={i
 const asHistoryText = (m) => m.text
   || (m.card ? [m.card.title, ...(m.card.rows || []).map((r) => `${r.label}: ${r.value}`)].filter(Boolean).join('\n') : '');
 
-export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChanged }) {
-  const [messages, setMessages] = useState([]);
+const emptyChat = () => ({ messages: [], persona: 'assistant' });
+
+export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProfileChanged }) {
+  const [chat, setChat] = useState(() => loadChat() ?? emptyChat());
+  const { messages, persona } = chat;
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [waiting, setWaiting] = useState(false);    // ждём первое событие от агента
-  const [persona, setPersona] = useState('assistant');
   const [topUp, setTopUp] = useState(null);         // кнопка пополнения { kind: 'topup', amount }
   const [sheet, setSheet] = useState(null);         // кнопка услуги, для которой открыт диалог подтверждения
   const [copiedId, setCopiedId] = useState(null);
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   const endRef = useRef(null);
-  const seeded = useRef(false);
+  const sessionSignal = getSessionSignal();
 
-  useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, waiting]);
+  useEffect(() => {
+    if (!sessionSignal.aborted) saveChat(messages.filter((m) => !m.steps), persona);
+  }, [messages, persona, sessionSignal]);
+  useEffect(() => {
+    if (active) endRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [active, messages, waiting]);
 
-  const push = (m) => setMessages((prev) => [...prev, { id: nid(), time: now(), ...m }]);
-  const patch = (id, fn) => setMessages((prev) => prev.map((m) => (m.id === id ? fn(m) : m)));
+  const push = (m) => {
+    const entry = { id: m.id ?? nid(), time: now(), ...m };
+    setChat((prev) => ({ ...prev, messages: [...prev.messages, entry] }));
+  };
+  const patch = (id, fn) => setChat((prev) => ({
+    ...prev, messages: prev.messages.map((m) => (m.id === id ? fn(m) : m)),
+  }));
 
-  const doHandoff = async (ev) => {
-    const question = ev.question || messagesRef.current.find((m) => m.role === 'user')?.text || '';
+  const doHandoff = useCallback(async (ev) => {
+    if (sessionSignal.aborted) return;
+    const question = ev.question || [...messagesRef.current].reverse().find((m) => m.role === 'user')?.text || '';
     try {
-      const r = await handoff({ summary: ev.summary || '', question, checked: ev.checked || null, intent: ev.intent || null });
-      setPersona('operator');
+      const r = await handoff({ summary: ev.summary || '', question, checked: ev.checked || null, intent: ev.intent ?? null });
+      setChat((prev) => ({ ...prev, persona: 'operator' }));
       push({ role: 'assistant', system: true, text: `${r.message} Номер обращения: **${r.ticket_id}**.` });
     } catch (e) {
-      push({ role: 'assistant', error: true, text: `Не удалось передать оператору: ${e.message}` });
+      if (!sessionSignal.aborted) push({ role: 'assistant', error: true, text: `Не удалось передать оператору: ${e.message}` });
     }
-  };
+  }, [sessionSignal]);
 
   const send = useCallback(async (raw) => {
     const text = (raw !== undefined ? raw : input).trim();
-    if (!text || busy) return;
+    if (!text || text.length > MAX_MESSAGE_LENGTH || busy) return;
     setInput('');
     const history = messagesRef.current
-      .filter((m) => !m.steps && !m.system && (m.role === 'user' || m.role === 'assistant'))
-      .map((m) => ({ role: m.role, content: asHistoryText(m) }))
-      .filter((m) => m.content);
+      .filter((m) => !m.steps && !m.error && (m.role === 'user' || m.role === 'assistant'))
+      .map((m) => ({ role: m.role, content: String(asHistoryText(m)).trim() }))
+      .filter((m) => m.content)
+      .slice(-MAX_HISTORY_LENGTH)
+      .map(({ role, content }) => ({
+        role,
+        content: content.length <= MAX_TURN_LENGTH ? content : Array.from(content).slice(0, MAX_TURN_LENGTH).join(''),
+      }));
     push({ role: 'user', text });
 
     if (persona === 'operator') {
@@ -82,13 +103,14 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
     let stepsId = null;
     const closeSteps = () => { if (stepsId) patch(stepsId, (m) => ({ ...m, done: true })); };
     try {
-      for await (const ev of runAgent({ message: text, history, token: getToken() })) {
+      for await (const ev of runAgent({ message: text, history, token: getToken(), signal: sessionSignal })) {
+        if (sessionSignal.aborted) return;
         setWaiting(false);
         if (!ev || !ev.type) continue;
         if (ev.type === 'status') {
           if (!stepsId) {
             stepsId = nid();
-            setMessages((prev) => [...prev, { id: stepsId, role: 'assistant', steps: [ev.label], time: now() }]);
+            push({ id: stepsId, role: 'assistant', steps: [ev.label] });
           } else {
             patch(stepsId, (m) => ({ ...m, steps: [...m.steps, ev.label] }));
           }
@@ -107,28 +129,30 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
         }
       }
     } catch (e) {
-      push({ role: 'assistant', error: true, text: `Агент недоступен: ${e.message}` });
+      if (!sessionSignal.aborted) push({ role: 'assistant', error: true, text: `Агент недоступен: ${e.message}` });
     } finally {
       closeSteps();
       setWaiting(false);
       setBusy(false);
     }
-  }, [input, busy, persona]);
+  }, [input, busy, persona, sessionSignal, doHandoff]);
 
   useEffect(() => {
-    if (seed && !seeded.current) {
-      seeded.current = true;
+    if (active && seed && !busy) {
       send(seed);
       onConsumeSeed?.();
     }
-  }, [seed, send, onConsumeSeed]);
+  }, [active, busy, seed, send, onConsumeSeed]);
 
-  const onButton = (b) => {
+  const onButton = async (b) => {
     if (b.kind === 'reply') send(b.text || b.label);
     else if (b.kind === 'link' && b.url) window.open(withToken(b.url), '_blank', 'noopener');
     else if (b.kind === 'topup') setTopUp(b);
     else if (b.kind === 'service') setSheet(b);
-    else if (b.kind === 'handoff') doHandoff(b);
+    else if (b.kind === 'handoff') {
+      setBusy(true);
+      try { await doHandoff(b); } finally { setBusy(false); }
+    }
   };
 
   const onServiceDone = (r) => {
@@ -143,7 +167,7 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
     setTimeout(() => setCopiedId(null), 1500);
   };
 
-  const clear = () => { setMessages([]); setPersona('assistant'); setInput(''); };
+  const clear = () => { setChat(emptyChat()); setInput(''); };
 
   return (
     <>
@@ -156,7 +180,7 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
           <div className="conv-name">{persona === 'operator' ? 'Оператор поддержки' : 'Виртуальный ассистент'}</div>
           <div className="conv-status online">● {persona === 'operator' ? 'Оператор в курсе вашего вопроса' : 'Онлайн'}</div>
         </div>
-        {messages.length > 0 && <button className="conv-clear" onClick={clear}>Очистить</button>}
+        {messages.length > 0 && <button className="conv-clear" disabled={busy} onClick={clear}>Очистить</button>}
       </div>
 
       <div className="screen-body chat-body">
@@ -234,7 +258,7 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
       </div>
 
       <div className="inputbar">
-        <input type="text" value={input} onChange={(e) => setInput(e.target.value)}
+        <input type="text" value={input} maxLength={MAX_MESSAGE_LENGTH} onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && send()} placeholder="Задайте свой вопрос" />
         <button className="send-btn" disabled={!input.trim() || busy} onClick={() => send()} aria-label="Отправить">
           <IconSend />

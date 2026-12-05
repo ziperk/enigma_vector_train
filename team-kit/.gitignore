@@ -3,4 +3,4 @@
 !/.env.example
 /app/node_modules/
 /app/build/
-/agent-example/__pycache__/
+/agent-example/**/__pycache__/

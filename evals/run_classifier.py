@@ -5,11 +5,10 @@ import asyncio
 from pathlib import Path
 import sys
 
-from dotenv import load_dotenv
-
-from classifier import classify_messages
-
 from .evaluate import COLUMNS, ROOT, load_labels, load_manifest, load_messages, score_split, write_records
+
+
+TEAM_KIT = ROOT.parent / "team-kit"
 
 
 def report(reference, predictions):
@@ -32,7 +31,14 @@ def main(argv=None):
     if args.output.exists() or not args.output.parent.is_dir():
         parser.error("укажите новый CSV в существующем каталоге")
 
-    load_dotenv(ROOT.parent / "team-kit" / ".env")
+    # Импортируем агент из того же checkout, в котором запускаются evals.
+    agent_path = str(TEAM_KIT / "agent-example")
+    if sys.path[0] != agent_path:
+        sys.path.insert(0, agent_path)
+    from classifier import classify_messages
+    from dotenv import load_dotenv
+
+    load_dotenv(TEAM_KIT / ".env")
     try:
         messages = load_messages(ROOT)
         manifest = load_manifest(ROOT, messages.keys())

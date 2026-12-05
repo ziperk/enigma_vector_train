@@ -1,0 +1,63 @@
+"""Правила ответа до обращения к профилю или базе знаний."""
+
+import re
+
+from .classification_prompt import Classification, last_user_message
+from .events import CLARIFY, message, operator
+
+
+PHONE = re.compile(r"(?<!\d)(?:[78][\s().-]*)?9(?:[\s().-]*\d){9}(?!\d)")
+PREVIOUS_NUMBER = re.compile(r"\b(?:этот|этого|этом|тот же|того же|по нему|на нём)\b", re.I)
+REFUND = re.compile(
+    r"^(?:пожалуйста[, ]+)?(?:верните|верни|прошу вернуть|хочу вернуть|"
+    r"требую возврата|оформите возврат)\s+"
+    r"(?:(?:мне|мои|ошибочный|списанные)\s+)*(?:деньги|денег|средств\w*|плат[её]ж\w*|списанное)\b",
+    re.I,
+)
+CANCEL_NUMBER = re.compile(
+    r"\b(?:не\s+нуж(?:ен|на|но|ны)|отказаться\s+от\s+номера|расторгнуть\s+договор)\b",
+    re.I,
+)
+
+
+def direct_reply(route: Classification, request: str, history: list[dict[str, str]], question: str) -> dict | None:
+    """Вернуть готовое событие или передать сценарий обработчику стенда.
+
+    Исходный текст нужен для проверки номера и намерения. В резюме
+    оператора передаём уже обезличенный вопрос.
+    """
+    intent = route.intent_id
+    if route.topic == "off_topic":
+        return message("Я помогаю с услугами МОТИВ. Могу проверить счёт, услуги или помочь с настройками связи.")
+    if route.topic == "motif" and intent == 6 and route.decision == "clarify":
+        return message("Почему нужна блокировка номера? Телефон потерян, украден или номер вам больше не нужен?")
+    if route.topic == "unclear" or route.decision == "clarify":
+        return CLARIFY
+
+    if PHONE.search(request) or (PREVIOUS_NUMBER.search(request) and PHONE.search(last_user_message(history))):
+        return message("Могу проверить только ваш счёт. Повторите вопрос без номера.")
+    if intent in (4, 5) and REFUND.match(request):
+        return operator(question, intent, "Абонент просит проверить возврат средств.")
+    if route.decision == "handoff":
+        if intent == 6 and CANCEL_NUMBER.search(request):
+            return operator(question, intent, "Уточните причину отказа от номера и обсудите условия обслуживания.")
+        return message("Передать вопрос оператору?", [
+            operator(question, intent, "Абонент запросил помощь оператора.", offer=True),
+        ])
+
+    if intent == 0:
+        return CLARIFY
+    if intent == 3:
+        return message(
+            "Включите и выключите авиарежим, затем проверьте, видит ли телефон SIM. "
+            "Если связи всё ещё нет, укажите, работают ли входящие и исходящие звонки.",
+            [operator(question, intent, "Абонент сообщает, что нет связи.", offer=True)],
+        )
+    if intent == 6:
+        return message(
+            "При потере или краже телефона временно заблокируйте номер через "
+            "[личный кабинет МОТИВ](https://info.motivtelecom.ru/). "
+            "Если телефон нашёлся, запросите снятие временной блокировки "
+            "через официальный канал МОТИВ и подтвердите, что номер принадлежит вам."
+        )
+    return None
