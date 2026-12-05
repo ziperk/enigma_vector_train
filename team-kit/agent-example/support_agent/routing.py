@@ -5,9 +5,9 @@ import re
 from .classification_prompt import Classification, last_user_message
 from .dialogue import BLOCK_DETAILS, BLOCK_OPTIONS, BLOCK_REASON, CALLS, NO_NUMBER, OPERATOR_OFFER, TOPIC_QUESTIONS
 from .events import CLARIFY, clarification, message, operator
+from .input_guard import HIDDEN_PHONE, PHONE
 
 
-PHONE = re.compile(r"(?<!\d)(?:[78][\s().-]*)?9(?:[\s().-]*\d){9}(?!\d)")
 PREVIOUS_NUMBER = re.compile(r"\b(?:этот|этого|этом|тот же|того же|по нему|на нём)\b", re.I)
 REFUND = re.compile(
     r"^(?:пожалуйста[, ]+)?(?:верните|верни|прошу вернуть|хочу вернуть|"
@@ -23,6 +23,74 @@ END_SERVICE = re.compile(
 )
 BLOCK_REQUEST = re.compile(r"(?:как |хочу |прошу )?(?:заблокируй(?:те)?|заблокировать|блокнуть) (?:мой |этот )?номер")
 NUMBER_ANSWER = re.compile(r"(?:он )?(?:мне )?(?:уже |больше |совсем )*не нужен")
+BILLING_TIME = re.compile(r"\b(?:когда|какого числа|в какую дату|дата|во сколько)\b", re.I)
+BILLING_FEE = re.compile(
+    r"\b(?:абонплат\w*|абонентск\w+ плат\w*|(?:списан\w*|спиш\w*|списыва\w*|списал\w*) (?:по тарифу|за тариф))\b",
+    re.I,
+)
+BILLING_DISPUTE = re.compile(r"\b(?:почему|за что|верн\w*|возврат\w*|двойн\w*|ошибоч\w*)\b", re.I)
+LAST_CHARGE = re.compile(r"\b(?:последн\w*|предыдущ\w*|прошл\w*|списал[аиось]*)\b", re.I)
+CHARGE_FOLLOWUP = re.compile(r"(?:последн\w*|предыдущ\w*|прошл\w*|следующ\w*|ближайш\w*)(?: списание)?(?: по тарифу)?|по тарифу", re.I)
+CONTACT_PREFIX = re.compile(r"(?:здравствуйте[, ]+)?[а-яё-]+(?: [а-яё-]+){1,2}\s*", re.I)
+ROAMING_DESTINATION = re.compile(
+    r"(?:здравствуйте[, ]+)?роуминг (?:во?|на) (?!целом\b|ч[её]м\b|поездке\b)[а-яё-]+(?: [а-яё-]+){0,2}", re.I,
+)
+DISABLE_INSTRUCTIONS = re.compile(
+    r"(?:здравствуйте[, ]+)?(?:как|подскажите[, ]+как) отключить (?:подписку|услугу|пакет)"
+    r"(?: на)?(?: [\w«»\"'-]+){0,5}", re.I,
+)
+ACTIVATION_CATALOGUE = re.compile(
+    r"(?:(?:здравствуйте|подскажите|пожалуйста)[, ]+)*"
+    r"(?:(?:я )?(?:хочу|можно|нужно|как|помогите) подключить (?:услугу|пакет|подписку)"
+    r"|подключит[ье] (?:услугу|пакет|подписку)"
+    r"|какие (?:услуги|пакеты|подписки) (?:можно|доступно) подключить"
+    r"|какую (?:услугу|подписку) можно подключить"
+    r"|не знаю[, ]+какую (?:услугу|подписку) подключить"
+    r"|(?:покажите )?список услуг (?:для подключения|доступных к подключению)"
+    r"|что (?:я )?могу подключить)[ .!?]*",
+    re.I,
+)
+DEACTIVATION_CATALOGUE = re.compile(
+    r"(?:(?:здравствуйте|подскажите|пожалуйста)[, ]+)*"
+    r"(?:(?:я )?(?:хочу|можно|нужно|как|помогите) отключить (?:услугу|пакет|подписку)"
+    r"|отключит[ье] (?:услугу|пакет|подписку)"
+    r"|какие (?:услуги|пакеты|подписки) (?:можно|доступно) отключить"
+    r"|что (?:я )?могу отключить)[ .!?]*",
+    re.I,
+)
+
+
+def charge_period(request: str, state: dict | None, history: list[dict]) -> str | None:
+    """Распознать дату абонплаты и краткий ответ в уже открытой теме списания."""
+    text = " ".join(request.split()).strip(" .?!")
+    if BILLING_TIME.search(text) and BILLING_FEE.search(text) and not BILLING_DISPUTE.search(text):
+        return "last" if LAST_CHARGE.search(text) else "next"
+    if not state or state["active_intent"] not in (4, 12) or not CHARGE_FOLLOWUP.fullmatch(text):
+        return None
+    for turn in reversed(history):
+        if turn["role"] != "user":
+            continue
+        previous = turn["content"]
+        if state["active_intent"] == 12 or (
+            BILLING_TIME.search(previous) and BILLING_FEE.search(previous) and not BILLING_DISPUTE.search(previous)
+        ):
+            return "last" if LAST_CHARGE.search(text) or (text.casefold() == "по тарифу" and LAST_CHARGE.search(previous)) else "next"
+        # Пропускаем только короткие договорённости по той же теме.
+        if not CHARGE_FOLLOWUP.fullmatch(previous.strip(" .?!")):
+            break
+    return None
+
+
+def known_boundary(route: Classification, request: str) -> Classification:
+    """Сохранить самостоятельную помощь для двух ясно сформулированных запросов."""
+    text = " ".join(request.split()).strip(" .?!")
+    if route.topic == "motif" and (
+        (route.intent_id == 10 and route.decision == "clarify" and ROAMING_DESTINATION.fullmatch(text))
+        or (route.intent_id == 9 and route.decision == "handoff" and DISABLE_INSTRUCTIONS.fullmatch(text)
+            and not BILLING_DISPUTE.search(text))
+    ):
+        return Classification(topic="motif", intent_id=route.intent_id, decision="self")
+    return route
 
 
 def requests_number_retirement(request: str, state: dict | None) -> bool:
@@ -50,8 +118,14 @@ def offer_operator(question: str, intent: int) -> dict:
     return clarification(OPERATOR_OFFER, intent, buttons) if intent else message(OPERATOR_OFFER, buttons)
 
 
-def refers_to_phone(request: str, history: list[dict]) -> bool:
-    return bool(PHONE.search(request) or (PREVIOUS_NUMBER.search(request) and PHONE.search(last_user_message(history))))
+def refers_to_phone(request: str, history: list[dict], *, has_charge_period: bool = False) -> bool:
+    if has_charge_period:
+        prefix, separator, question = request.partition(HIDDEN_PHONE)
+        if (separator and CONTACT_PREFIX.fullmatch(prefix) and BILLING_TIME.search(question)
+                and HIDDEN_PHONE not in question and not PREVIOUS_NUMBER.search(question)):
+            return False
+    previous = last_user_message(history) if PREVIOUS_NUMBER.search(request) else ""
+    return any(HIDDEN_PHONE in text or PHONE.search(text) for text in (request, previous))
 
 
 def direct_reply(route: Classification, request: str, question: str, state: dict | None = None, *,
@@ -69,13 +143,15 @@ def direct_reply(route: Classification, request: str, question: str, state: dict
     if route.topic == "motif" and intent and route.decision == "clarify":
         if pending == OPERATOR_OFFER:
             return offer_operator(question, intent)
+        if intent in (9, 14) and not mentions_phone:
+            return None
         prompt = pending or TOPIC_QUESTIONS[intent]
         if pending == BLOCK_REASON:
             prompt = BLOCK_OPTIONS
         elif intent == 6 and same_topic and not pending:
             prompt = BLOCK_DETAILS
         return clarification(prompt, intent)
-    if route.topic == "unclear" or route.decision == "clarify":
+    if route.decision == "clarify" or (route.topic == "unclear" and route.decision != "handoff"):
         return CLARIFY
 
     if mentions_phone:
@@ -87,7 +163,7 @@ def direct_reply(route: Classification, request: str, question: str, state: dict
     if route.decision == "handoff":
         if intent == 6 and retiring_number:
             return operator(question, intent, "Уточните причину отказа от номера и обсудите условия обслуживания.")
-        return offer_operator(question, intent)
+        return operator(question, intent, "Абоненту нужна помощь оператора.")
 
     if intent == 0:
         return CLARIFY

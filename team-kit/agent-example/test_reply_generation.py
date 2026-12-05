@@ -29,6 +29,15 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
                 "message": {"content": "На вашем счёте ⟦A⟧."}}]})
         self.assertEqual(await self.render(respond), "На вашем счёте 123,45 ₽.")
 
+    async def test_service_catalogue_preserves_every_choice_and_follow_up(self):
+        for intent in (9, 14):
+            event = {"type": "card", "title": "Услуги", "rows": [{"label": "Пакет", "value": "Включён"}],
+                     "buttons": [{"kind": "service", "service_id": 42}], "follow_up": "Выберите услугу."}
+            with patch("support_agent.replies.primary_provider") as provider:
+                result = await render_reply(None, event, "Покажите услуги", intent, monotonic() + 1)
+            provider.assert_not_called()
+            self.assertEqual(result, event)
+
     async def test_slow_generation_returns_balance_template(self):
         async def stalled(request):
             await asyncio.sleep(10)

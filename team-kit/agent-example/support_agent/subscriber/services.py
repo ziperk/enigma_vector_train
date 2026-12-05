@@ -1,9 +1,17 @@
 """Доступность услуг и кнопки подтверждения для приложения."""
 import re
 
-from ..dialogue import ONE_SERVICE, SERVICE_NAME
-from ..events import clarification, message, operator
+from ..events import ACTIVATION_LIST_TITLE, DEACTIVATION_LIST_TITLE, message, operator
 from .account import number, rubles
+
+
+PROMISED_PAYMENT = re.compile(r"\b(?:обещанн\w*|отложенн?\w*|доверительн\w*) плат[её]ж\w*\b", re.I)
+ACTIVATE_PAYMENT = re.compile(r"\b(?:взять|подключ\w*|нуж\w*|оформ\w*|получ\w*)\b", re.I)
+
+
+def requests_promised_payment(text: str) -> bool:
+    return bool(PROMISED_PAYMENT.search(text) and ACTIVATE_PAYMENT.search(text)
+                and not re.search(r"\b(?:отключ\w*|отмен\w*|не (?:хочу|нуж\w*|подключ\w*)|верн\w*)\b", text, re.I))
 
 
 def available(profile: dict) -> list[dict]:
@@ -31,28 +39,84 @@ def _words(text: str) -> str:
     return " " + " ".join(words) + " "
 
 
+def activation_catalogue(services: list[dict], question: str) -> dict:
+    rows, buttons = [], {}
+    for service in services:
+        if service["id"] in buttons or (button := service_button(service, "activate")) is None:
+            continue
+        price = number(service.get("price_rub"))
+        rows.append({"label": service["name"], "value": rubles(price) if price is not None else "Условия по кнопке"})
+        buttons[service["id"]] = button
+    if not buttons:
+        offer = operator(question, 14, "Абонент ищет услугу для подключения.", ["Доступные услуги"], offer=True)
+        return message("Сейчас в вашем профиле нет услуг, которые можно подключить самостоятельно. Оператор поможет подобрать вариант.", [offer])
+    return {
+        "type": "card", "title": ACTIVATION_LIST_TITLE, "rows": rows, "buttons": list(buttons.values()),
+        "follow_up": "Выберите услугу, чтобы посмотреть условия и подтвердить подключение в приложении.",
+    }
+
+
+def deactivation_catalogue(profile: dict, catalogue: list[dict], question: str) -> dict:
+    connected = {service["id"]: service for service in catalogue if service.get("is_active") is True}
+    billing = (profile.get("billing") or {}).get("services") or {}
+    for service in (billing.get("service") or []) + (billing.get("ownTariffService") or []):
+        service_id, name = service.get("id"), service.get("fullName")
+        if type(service_id) is int and isinstance(name, str) and name.strip():
+            connected.setdefault(service_id, {"id": service_id, "name": name})
+
+    offer = operator(question, 9, "Абонент хочет отключить одну из подключённых услуг.", ["Доступные услуги"], offer=True)
+    if not connected:
+        return message("В профиле не вижу подключённых услуг, которые можно проверить. Если услуга отображается у вас в приложении, поможет оператор.", [offer])
+
+    rows, buttons = [], []
+    for service in connected.values():
+        button = service_button(service, "deactivate")
+        rows.append({"label": service["name"], "value": "Можно отключить" if button else "Через оператора"})
+        if button:
+            buttons.append(button)
+    if len(buttons) < len(rows):
+        buttons.append(offer)
+    return {
+        "type": "card", "title": DEACTIVATION_LIST_TITLE, "rows": rows, "buttons": buttons,
+        "follow_up": "Выберите услугу и укажите причину отключения. Затем приложение попросит подтвердить действие по SMS."
+        if any(button["kind"] == "service" for button in buttons)
+        else "Чтобы проверить возможность отключения, позовите оператора.",
+    }
+
+
 def matching_service(profile: dict, request: str, question: str, intent: int) -> dict:
     action = "deactivate" if intent == 9 else "activate"
+    catalogue = available(profile)
     normalized = _words(request)
+    promised_payment = action == "activate" and PROMISED_PAYMENT.search(request)
     alias = re.search(r"(?<![\w.,])3\s*(?:гб|gb|гиг\w*)(?!\w)", request, re.I)
     services = [
-        service for service in available(profile)
+        service for service in catalogue
         if _words(service["name"]) in normalized
         or (action == "activate" and service["id"] == 1740 and alias)
+        or (promised_payment and PROMISED_PAYMENT.search(service["name"]))
     ]
     if len(services) > 1:
-        return clarification(ONE_SERVICE, intent)
+        if action == "activate":
+            return activation_catalogue(services if promised_payment else catalogue, question)
+        return deactivation_catalogue(profile, catalogue, question)
     if not services:
-        offer = operator(question, intent, "Услуга по запросу не определена в профиле.",
-                         ["Доступные услуги"], offer=True)
-        prompt = SERVICE_NAME
-        return clarification(f"{prompt} Если услуги нет в приложении, поможет оператор.",
-                             intent, [offer], pending_question=prompt)
+        if promised_payment:
+            offer = operator(question, 14, "Абонент хочет подключить обещанный платёж.",
+                             ["Доступные услуги"], offer=True)
+            return message("Понял, вам нужен обещанный платёж. В списке доступных услуг по вашему номеру его сейчас нет. Оператор сможет проверить условия подключения и доступную сумму.", [offer])
+        if action == "activate":
+            return activation_catalogue(catalogue, question)
+        return deactivation_catalogue(profile, catalogue, question)
     service = services[0]
     button = service_button(service, action)
     if button is None:
         offer = operator(question, intent, "Запрошенное действие недоступно в профиле.",
                          ["Доступные услуги"], offer=True)
+        if promised_payment:
+            if service.get("is_active") is True:
+                return message("Обещанный платёж уже подключён. Если нужно уточнить условия или доступную сумму, позовите оператора.", [offer])
+            return message("Для вашего номера сейчас недоступно самостоятельное подключение обещанного платежа. Оператор поможет проверить, какие варианты доступны.", [offer])
         return message("Операция недоступна для этой услуги. Можете обратиться к оператору.", [offer])
 
     rows = [{"label": "Услуга", "value": service["name"]}]
@@ -62,4 +126,9 @@ def matching_service(profile: dict, request: str, question: str, intent: int) ->
     for field, label in (("period", "Период"), ("conditions", "Условия")):
         if service.get(field):
             rows.append({"label": label, "value": str(service[field])})
-    return {"type": "card", "title": "Изменение услуги", "rows": rows, "buttons": [button]}
+    card = {"type": "card", "title": "Изменение услуги", "rows": rows, "buttons": [button]}
+    if promised_payment:
+        card["follow_up"] = "Нажмите кнопку, чтобы посмотреть доступную сумму и условия перед подтверждением."
+    elif action == "deactivate":
+        card["follow_up"] = "Нажмите «Отключить», укажите причину и подтвердите действие по SMS."
+    return card

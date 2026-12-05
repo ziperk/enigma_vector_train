@@ -40,8 +40,13 @@ class DialogueStateTests(unittest.TestCase):
         self.assertEqual((request.method, request.url.path), ("GET", "/profile"))
         return httpx.Response(200, json={"billing": {
             "balance": [{"sum": "75"}],
-            "tariff": {"tariffPlan": {"name": "Тестовый"}},
-        }})
+            "tariff": {"tariffPlan": {"name": "Тестовый", "lastChargeDate": "20.11.2026",
+                                      "nextChargeDate": "20.12.2026"}},
+            "services": getattr(self, "billing_services", {}),
+        }, "detalization": {"operations": [{"type": "sms", "price": "0"}, {"type": "call", "price": "13"},
+                                           {"type": "fee", "price": "313"}]},
+            "available_services": getattr(self, "available_services", []),
+        })
 
     def turn(self, history, text, labels, *, act=None):
         topic, intent, decision = labels
@@ -58,6 +63,8 @@ class DialogueStateTests(unittest.TestCase):
         self.assertIsInstance(content, str, event)
         if event["type"] == "card" and not event.get("collapsible_sources"):
             content = "\n".join([content, *(f"{row['label']}: {row['value']}" for row in event["rows"])])
+            if event.get("follow_up"):
+                content += "\n" + event["follow_up"]
         assistant = {"role": "assistant", "content": content}
         if event.get("dialogue_state"):
             assistant["dialogue_state"] = event["dialogue_state"]
@@ -69,6 +76,107 @@ class DialogueStateTests(unittest.TestCase):
         event = self.turn(history, "Хочу заблокировать номер", ("motif", 6, "clarify"))
         self.assert_pending_block(event)
         return history
+
+    def test_explicit_fee_date_corrects_charge_route_after_contact_prefix(self):
+        event = self.turn([], "Иванова Анна Петровна [номер скрыт] когда списание по тарифу",
+                          ("motif", 4, "clarify"))
+        self.assertEqual(event["classification"], {"topic": "motif", "intent_id": 12, "decision": "self"})
+        self.assertEqual(event["rows"], [{"label": "Следующее списание", "value": "20.12.2026"}])
+        other = self.turn([], "Когда списание по тарифу по номеру 9000000002?", ("motif", 4, "clarify"))
+        self.assertEqual(other["type"], "message")
+        self.assertIn("только ваш счёт", other["text"])
+
+    def test_last_charge_recovers_stale_topic_and_preserves_choice(self):
+        history = [
+            {"role": "user", "content": "Когда списание по тарифу?"},
+            {"role": "assistant", "content": "Какое списание вы хотите проверить?",
+             "dialogue_state": {"active_intent": 4, "pending_question": "Какое списание вы хотите проверить?"}},
+        ]
+        for reply, intent in (("последнее", 4), ("по тарифу", 12)):
+            with self.subTest(reply=reply):
+                event = self.turn(history, reply, ("motif", intent, "clarify"), act="unanswered")
+                self.assertEqual(event["classification"], {"topic": "motif", "intent_id": 12, "decision": "self"})
+                if reply == "последнее":
+                    self.assertEqual(event["rows"], [{"label": "Последнее списание", "value": "20.11.2026"}])
+                else:
+                    self.assertIn("последнему списанию абонентской платы", event["text"])
+
+    def test_short_roaming_question_with_destination_uses_knowledge_search(self):
+        event = self.turn([], "Здравствуйте Роуминг во Вьетнаме", ("motif", 10, "clarify"))
+        self.assertEqual(event["classification"]["decision"], "self")
+        self.assertEqual(event["title"], "Из базы знаний МОТИВ")
+        self.assertIn("Вьетнаме", self.kb_query)
+
+    def test_simple_service_instructions_do_not_force_an_operator(self):
+        event = self.turn([], "Как отключить подписку на Иви?", ("motif", 9, "handoff"))
+        self.assertEqual(event["classification"]["decision"], "self")
+        self.assertEqual(event["type"], "message")
+        self.assertIn("не вижу подключённых услуг", event["text"])
+
+    def test_generic_deactivation_lists_connected_services_with_confirmable_buttons(self):
+        self.available_services = [
+            {"id": 81, "name": "Кино", "is_active": True, "can_deactivate": True},
+            {"id": 82, "name": "Музыка", "is_active": True, "can_deactivate": False},
+            {"id": 83, "name": "ТВ", "is_active": False, "can_deactivate": True},
+        ]
+        self.billing_services = {
+            "service": [{"id": 81, "fullName": "Подписка на кино"}],
+            "ownTariffService": [{"id": 84, "fullName": "Тарифная опция"}],
+        }
+        event = self.turn([], "Отключить услугу", ("unclear", 0, "clarify"))
+        self.assertEqual(event["classification"]["intent_id"], 9)
+        self.assertEqual(event["title"], "Подключённые услуги")
+        self.assertEqual(event["rows"], [{"label": "Кино", "value": "Можно отключить"},
+                                         {"label": "Музыка", "value": "Через оператора"},
+                                         {"label": "Тарифная опция", "value": "Через оператора"}])
+        self.assertEqual(event["buttons"][0], {"kind": "service", "label": "Отключить Кино",
+                                               "service_id": 81, "action": "deactivate"})
+        self.assertEqual(event["buttons"][1]["kind"], "handoff")
+        self.assertIn("причину", event["follow_up"])
+        specific = self.turn([], "Отключить Кино", ("motif", 9, "self"))
+        self.assertIn("причину", specific["follow_up"])
+        self.assertEqual(specific["buttons"][0]["service_id"], 81)
+
+    def test_dispute_or_refund_does_not_turn_into_date_or_service_lookup(self):
+        event = self.turn([], "За что последнее списание по тарифу?", ("motif", 4, "self"))
+        self.assertEqual(event["classification"]["intent_id"], 4)
+        event = self.turn([], "Как отключить подписку и вернуть деньги?", ("motif", 4, "handoff"))
+        self.assertEqual(event["type"], "handoff")
+
+    def test_confirming_charge_terms_does_not_repeat_date_card(self):
+        history = []
+        first = self.turn(history, "Когда списание по тарифу?", ("motif", 12, "self"))
+        self.assertIn("условиями", first["follow_up"])
+        second = self.turn(history, "да", ("motif", 12, "self"), act="followup")
+        self.assertEqual(second["type"], "message")
+        self.assertIn("должно хватать денег", second["text"])
+        self.assertEqual(second["classification"]["intent_id"], 12)
+
+    def test_short_charge_followup_filters_the_operations(self):
+        history = []
+        first = self.turn(history, "За что списали деньги?", ("motif", 4, "self"))
+        self.assertEqual(len(first["rows"]), 3)
+        second = self.turn(history, "за звонок", ("motif", 4, "clarify"), act="unanswered")
+        self.assertEqual(second["rows"], [{"label": "Звонок", "value": "13,00 ₽"}])
+        self.assertNotEqual(second["follow_up"], first["follow_up"])
+
+    def test_unchanged_card_prompts_for_a_detail_instead_of_repeating(self):
+        history = []
+        self.turn(history, "Какой у меня тариф?", ("motif", 2, "self"))
+        history[-1]["content"] = "Вот сведения о вашем тарифе.\n" + history[-1]["content"]
+        event = self.turn(history, "А что ещё?", ("motif", 2, "self"), act="followup")
+        self.assertEqual(event["type"], "message")
+        self.assertIn("Что уточнить по тарифу", event["text"])
+        repeated = self.turn(history, "Покажите тариф ещё раз", ("motif", 2, "self"), act="followup")
+        self.assertEqual(repeated["type"], "card")
+
+    def test_deferred_payment_alias_gets_a_specific_answer(self):
+        event = self.turn([], "Здравствуйте, как отложеный платёж взять? Надо 720 руб.",
+                          ("motif", 14, "clarify"))
+        self.assertEqual(event["classification"]["decision"], "self")
+        self.assertIn("обещанный платёж", event["text"])
+        self.assertNotIn("точное название", event["text"])
+        self.assertEqual([button["kind"] for button in event["buttons"]], ["handoff"])
 
     def assert_pending_block(self, event):
         self.assertEqual(event["classification"], {"topic": "motif", "intent_id": 6, "decision": "clarify"})
@@ -136,6 +244,12 @@ class DialogueStateTests(unittest.TestCase):
         event = self.turn([], "Не нужен", ("unclear", 0, "clarify"))
         self.assertNotEqual(event["type"], "handoff")
 
+    def test_operator_request_takes_priority_over_pending_question(self):
+        event = self.turn(self.blocking_question(), "Позови оператора", ("unclear", 0, "handoff"), act="unanswered")
+        self.assertEqual(event["type"], "handoff")
+        self.assertEqual(event["question"], "Позови оператора")
+        self.assertEqual(event["intent"], 0)
+
     def test_completed_clarification_is_not_reopened_by_vague_followup(self):
         history = self.blocking_question()
         resolved = self.turn(history, "Его украли", ("motif", 6, "self"), act="followup")
@@ -176,7 +290,7 @@ class DialogueStateTests(unittest.TestCase):
         self.assertNotIn("заблокировать", self.kb_query)
         self.turn(history, "А в Египте?", ("motif", 10, "self"), act="followup")
         self.assertIn("Египте", self.kb_query)
-        self.assertIn("Турции", self.kb_query)
+        self.assertNotIn("Турции", self.kb_query)
         self.assertNotIn("заблокировать", self.kb_query)
         self.assertEqual(self.model_context["dialogue_state"], {"active_intent": 10})
         self.assertEqual(self.model_context["history"], [
@@ -186,14 +300,33 @@ class DialogueStateTests(unittest.TestCase):
             {"role": "assistant", "content": "Условия связи."},
         ])
 
-    def test_switch_to_service_with_missing_name_sets_new_pending_question(self):
+    def test_switch_to_activation_lists_all_available_options(self):
+        self.available_services = [
+            {"id": 1740, "name": "Пакет 3 ГБ", "is_active": False, "can_activate": True, "price_rub": 230},
+            {"id": 81, "name": "Кино", "is_active": False, "can_activate": True},
+            {"id": 82, "name": "Музыка", "is_active": True, "can_activate": True},
+            {"id": 83, "name": "ТВ", "is_active": False, "can_activate": False},
+        ]
         history = self.blocking_question()
-        first = self.turn(history, "Хочу подключить услугу", ("motif", 14, "self"), act="new_request")
+        first = self.turn(history, "Хочу подключить услугу", ("motif", 14, "clarify"), act="new_request")
         self.assertEqual(first["dialogue_state"]["active_intent"], 14)
-        self.assertIn("услуг", first["dialogue_state"]["pending_question"].lower())
+        self.assertEqual(first["title"], "Доступно к подключению")
+        self.assertEqual(first["rows"], [{"label": "Пакет 3 ГБ", "value": "230,00 ₽"},
+                                         {"label": "Кино", "value": "Условия по кнопке"}])
+        self.assertEqual([(b["service_id"], b["action"]) for b in first["buttons"]],
+                         [(1740, "activate"), (81, "activate")])
         second = self.turn(history, "Не уверен", ("unclear", 0, "clarify"), act="unanswered")
         self.assertEqual(second["classification"]["intent_id"], 14)
-        self.assertIn("услуг", second["dialogue_state"]["pending_question"].lower())
+        self.assertIn("из списка выше", second["text"])
+        third = self.turn(history, "Подключите Кино", ("motif", 14, "self"), act="followup")
+        self.assertEqual(third["buttons"][0]["service_id"], 81)
+        unmatched = self.turn([], "Подключите «Мелодии»", ("motif", 14, "self"))
+        self.assertEqual(unmatched["rows"], first["rows"])
+
+    def test_activation_with_unmatched_name_and_empty_catalogue(self):
+        event = self.turn([], "Подключите «Мелодии»", ("motif", 14, "self"))
+        self.assertIn("нет услуг", event["text"])
+        self.assertEqual([button["kind"] for button in event["buttons"]], ["handoff"])
 
     def test_no_context_without_previous_assistant_turn(self):
         event = self.turn([], "потому что вы говно", ("unclear", 0, "clarify"))

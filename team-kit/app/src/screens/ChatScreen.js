@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { runAgent } from '../agent';
 import { asHistoryText, buildRequestHistory } from '../chatHistory';
-import { getSessionSignal, getToken, handoff, loadChat, saveChat, withToken } from '../stand';
+import { redactChatText } from '../chatPrivacy';
+import { chatSecrets, confirmService, getSessionSignal, getToken, handoff, loadChat, saveChat, withToken } from '../stand';
 import { IconBack, IconBot, IconSend, IconCopy, IconCheck } from '../icons';
 import Hourglass from '../components/Hourglass';
 import ServiceSheet from '../components/ServiceSheet';
@@ -33,7 +34,12 @@ function renderInline(text, keyBase) {
 }
 const formatText = (t) => String(t || '').split('\n').map((line, i) => <p key={i}>{renderInline(line, i)}</p>);
 
-const emptyChat = () => ({ messages: [], persona: 'assistant' });
+const emptyChat = () => ({ messages: [], persona: 'assistant', usedActions: [] });
+const actionKey = (button) => {
+  if (button.kind === 'handoff') return 'handoff';
+  if (button.kind === 'service') return `service:${Number(button.service_id)}`;
+  return null;
+};
 
 async function withReplyDeadline(sessionSignal, operation) {
   if (sessionSignal.aborted) return;
@@ -58,21 +64,22 @@ async function withReplyDeadline(sessionSignal, operation) {
 
 export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProfileChanged }) {
   const [chat, setChat] = useState(() => loadChat() ?? emptyChat());
-  const { messages, persona } = chat;
+  const { messages, persona, usedActions } = chat;
+  const actionsRef = useRef(new Set(usedActions));
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [waiting, setWaiting] = useState(false);    // ждём первое событие от агента
   const [topUp, setTopUp] = useState(null);         // кнопка пополнения { kind: 'topup', amount }
   const [sheet, setSheet] = useState(null);         // кнопка услуги, для которой открыт диалог подтверждения
   const [copiedId, setCopiedId] = useState(null);
-  const messagesRef = useRef(messages);
-  messagesRef.current = messages;
+  const chatRef = useRef(chat);
+  chatRef.current = chat;
   const endRef = useRef(null);
   const sessionSignal = getSessionSignal();
 
   useEffect(() => {
-    if (!sessionSignal.aborted) saveChat(messages.filter((m) => !m.steps), persona);
-  }, [messages, persona, sessionSignal]);
+    if (!sessionSignal.aborted) saveChat(messages.filter((m) => !m.steps), persona, usedActions);
+  }, [messages, persona, usedActions, sessionSignal]);
   useEffect(() => {
     if (active) endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [active, messages, waiting]);
@@ -85,22 +92,40 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     ...prev, messages: prev.messages.map((m) => (m.id === id ? fn(m) : m)),
   }));
 
-  const doHandoff = useCallback(async (ev, signal) => {
+  const reserveAction = useCallback((key) => {
+    // Проверяем синхронно: React мог ещё не отключить кнопку после первого нажатия.
+    if (actionsRef.current.has(key)) return false;
+    actionsRef.current.add(key);
+    const next = [...actionsRef.current];
+    const current = chatRef.current;
+    saveChat(current.messages.filter((m) => !m.steps), current.persona, next);
+    setChat((prev) => ({ ...prev, usedActions: next }));
+    return true;
+  }, []);
+
+  const doHandoff = useCallback(async (ev, signal, fallbackQuestion) => {
     if (signal.aborted) return;
-    const question = ev.question || [...messagesRef.current].reverse().find((m) => m.role === 'user')?.text || '';
+    if (!reserveAction('handoff')) {
+      push({ role: 'assistant', system: true, text: 'Запрос оператору в этом чате уже отправлен.' });
+      return;
+    }
+    const question = ev.question || fallbackQuestion || [...chatRef.current.messages].reverse().find((m) => m.role === 'user')?.text || '';
     try {
-      const r = await handoff({ summary: ev.summary || '', question, checked: ev.checked || null, intent: ev.intent ?? null }, signal);
+      const r = await handoff({ summary: ev.summary, question, checked: ev.checked, intent: ev.intent }, signal);
       if (signal.aborted) return;
+      const text = r.message || 'Обращение передано оператору.';
       setChat((prev) => ({ ...prev, persona: 'operator' }));
-      push({ role: 'assistant', system: true, text: `${r.message} Номер обращения: **${r.ticket_id}**.`, dialogue_state: ev.dialogue_state });
+      push({ role: 'assistant', system: true, text: `${text} Номер обращения: **${r.ticket_id}**.`, dialogue_state: ev.dialogue_state });
     } catch (e) {
       if (!signal.aborted) push({ role: 'assistant', error: true, text: `Не удалось передать оператору: ${e.message}` });
     }
-  }, []);
+  }, [reserveAction]);
 
   const send = useCallback(async (raw) => {
-    const text = (raw !== undefined ? raw : input).trim();
-    if (!text || text.length > MAX_MESSAGE_LENGTH || busy) return;
+    const entered = (raw !== undefined ? raw : input).trim();
+    if (!entered || entered.length > MAX_MESSAGE_LENGTH || busy) return;
+    const secrets = chatSecrets();
+    const text = Array.from(redactChatText(entered, secrets)).slice(0, MAX_MESSAGE_LENGTH).join('');
     setInput('');
     push({ role: 'user', text });
 
@@ -116,7 +141,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     let awaitingHandoff = false;
     const closeSteps = () => { if (stepsId) patch(stepsId, (m) => ({ ...m, done: true })); };
     const receive = async (signal) => {
-      const history = buildRequestHistory(messagesRef.current);
+      const history = buildRequestHistory(chatRef.current.messages, secrets);
       for await (const ev of runAgent({ message: text, history, token: getToken(), signal })) {
         if (signal.aborted) return;
         setWaiting(false);
@@ -135,11 +160,11 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
         } else if (ev.type === 'card') {
           closeSteps();
           answered = true;
-          push({ role: 'assistant', card: { text: ev.text, collapsibleSources: ev.collapsible_sources, title: ev.title, rows: ev.rows || [] }, buttons: ev.buttons, dialogue_state: ev.dialogue_state });
+          push({ role: 'assistant', card: { followUp: ev.follow_up, text: ev.text, collapsibleSources: ev.collapsible_sources, title: ev.title, rows: ev.rows || [] }, buttons: ev.buttons, dialogue_state: ev.dialogue_state });
         } else if (ev.type === 'handoff') {
           closeSteps();
           awaitingHandoff = true;
-          await doHandoff(ev, signal);
+          await doHandoff(ev, signal, text);
           if (!signal.aborted) {
             awaitingHandoff = false;
             answered = true;
@@ -176,6 +201,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
   }, [active, busy, seed, send, onConsumeSeed]);
 
   const onButton = async (b) => {
+    if (actionsRef.current.has(actionKey(b))) return;
     if (b.kind === 'reply') send(b.text || b.label);
     else if (b.kind === 'link' && b.url) window.open(withToken(b.url), '_blank', 'noopener');
     else if (b.kind === 'topup') setTopUp(b);
@@ -190,9 +216,31 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     }
   };
 
-  const onServiceDone = (r) => {
+  const onServiceConfirm = async (queryId, code) => {
+    const key = actionKey(sheet);
+    if (sessionSignal.aborted || !reserveAction(key)) return null;
+    try {
+      const result = await confirmService(queryId, code);
+      return sessionSignal.aborted ? null : result;
+    } catch (error) {
+      if (sessionSignal.aborted) return null;
+      if ([10200, 10201, 10202, 10203, 10210, 10211, 10212, 10213].includes(error.code)) {
+        actionsRef.current.delete(key);
+        const next = [...actionsRef.current];
+        setChat((prev) => ({ ...prev, usedActions: next }));
+        throw error;
+      }
+      setSheet(null);
+      push({ role: 'assistant', error: true, text: 'Стенд не подтвердил результат. Проверьте состояние услуги в профиле.' });
+      onProfileChanged?.();
+      return null;
+    }
+  };
+
+  const onServiceDone = (r, reason) => {
     setSheet(null);
-    push({ role: 'assistant', system: true, text: `✅ ${r.message}` });
+    push({ role: 'assistant', system: true,
+      text: `✅ ${r.message}${reason ? `\nПричина отключения — ${reason}.` : ''}` });
     onProfileChanged?.();
   };
 
@@ -202,7 +250,11 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     setTimeout(() => setCopiedId(null), 1500);
   };
 
-  const clear = () => { setChat(emptyChat()); setInput(''); };
+  const clear = () => {
+    actionsRef.current.clear();
+    setChat(emptyChat());
+    setInput('');
+  };
 
   return (
     <>
@@ -215,7 +267,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
           <div className="conv-name">{persona === 'operator' ? 'Оператор поддержки' : 'Виртуальный ассистент'}</div>
           <div className="conv-status online">● {persona === 'operator' ? 'Оператор в курсе вашего вопроса' : 'Онлайн'}</div>
         </div>
-        {messages.length > 0 && <button className="conv-clear" disabled={busy} onClick={clear}>Очистить</button>}
+        {messages.length > 0 && <button className="conv-clear" disabled={busy || Boolean(sheet)} onClick={clear}>Очистить</button>}
       </div>
 
       <div className="screen-body chat-body">
@@ -262,6 +314,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
                     ) : (
                       <>{m.card.title && <div className="kv-title">{m.card.title}</div>}{cardRows}</>
                     )}
+                    {!m.card.collapsibleSources && m.card.followUp && <p className="kv-follow-up">{m.card.followUp}</p>}
                   </div>
                 ) : formatText(m.text)}
                 {m.classification && (
@@ -271,12 +324,15 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
                 )}
                 {m.buttons && m.buttons.length > 0 && (
                   <div className="msg-actions-row">
-                    {m.buttons.map((b, i) => (
-                      <button key={i} className={'msg-action-btn' + (i > 0 ? ' secondary' : '')}
-                        disabled={busy && b.kind !== 'link'} onClick={() => onButton(b)}>
-                        {b.label}
-                      </button>
-                    ))}
+                    {m.buttons.map((b, i) => {
+                      const used = usedActions.includes(actionKey(b));
+                      return (
+                        <button key={i} className={'msg-action-btn' + (i > 0 ? ' secondary' : '')}
+                          disabled={used || (busy && b.kind !== 'link')} onClick={() => onButton(b)}>
+                          {used ? (b.kind === 'handoff' ? 'Запрос оператору отправлен' : 'Запрос по услуге отправлен') : b.label}
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
                 <span className="t">{m.time}</span>
@@ -307,7 +363,7 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
 
       {topUp && <TopUpSheet amount={topUp.amount} onClose={() => setTopUp(null)}
         onDone={() => { setTopUp(null); push({ role: 'assistant', system: true, text: 'Если вы оплатили на странице оплаты, баланс уже обновился.' }); onProfileChanged?.(); }} />}
-      {sheet && <ServiceSheet button={sheet} onDone={onServiceDone} onClose={() => setSheet(null)} />}
+      {sheet && <ServiceSheet button={sheet} onConfirm={onServiceConfirm} onDone={onServiceDone} onClose={() => setSheet(null)} />}
     </>
   );
 }

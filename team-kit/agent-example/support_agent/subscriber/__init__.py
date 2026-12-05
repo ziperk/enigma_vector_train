@@ -19,18 +19,18 @@ PROFILE_INTENTS = {
 }
 
 
-def profile_event(intent: int, profile: dict, request: str, question: str) -> dict:
+def profile_event(intent: int, profile: dict, request: str, question: str, *, last_charge: bool = False) -> dict:
     match intent:
         case 1 | 7:
             return diagnose_internet(profile, question, intent)
         case 2:
             return tariff_card(profile)
         case 4:
-            return charges_card(profile, question)
+            return charges_card(profile, question, request)
         case 5:
             return payments_card(profile, question)
         case 12:
-            return charge_card(profile, question)
+            return charge_card(profile, question, last=last_charge)
         case 13:
             return resources_card(profile)
         case 15:
