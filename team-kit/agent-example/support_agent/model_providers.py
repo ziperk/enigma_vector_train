@@ -151,6 +151,17 @@ class ModelProvider:
                 {"role": "system", "content": RULES + history_rules + response_format},
                 {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
             ]}
+            if httpx.URL(self.base_url).host == "api.deepseek.com":
+                example = {"topic": "motif", "intent_id": 2, "decision": "self"}
+                if schema is ContextualClassification:
+                    example["dialogue_act"] = "new_request"
+                body["messages"][0]["content"] += (
+                    " Значения topic и decision должны быть строками, без вложенных объектов. "
+                    "Пример формата для отдельного вопроса о тарифе: "
+                    + json.dumps(example, ensure_ascii=False)
+                )
+                body["thinking"] = {"type": "disabled"}
+                body["response_format"] = {"type": "json_object"}
             data = await self._post(client, "chat/completions", body, usage,
                                     retry_connect=retry_connect and "dialogue_state" in context)
             route = _chat_route(data, schema)

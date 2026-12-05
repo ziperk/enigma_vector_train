@@ -62,12 +62,24 @@ test('a status does not extend the limit and a late reply cannot change the chat
   await click(question);
   const { signal } = runAgent.mock.calls[0][0];
   expect(document.body.textContent).toContain('Идёт проверка');
-  await act(async () => jest.advanceTimersByTime(5000));
+  await act(async () => jest.advanceTimersByTime(101000));
   expect(signal.aborted).toBe(true);
   expect(document.body.textContent).toContain('Ответ задерживается');
   expect(document.querySelector('.conv-clear').disabled).toBe(false);
   await act(async () => finish({ type: 'message', text: 'Устаревший ответ.' }));
   expect(document.body.textContent).not.toContain('Устаревший ответ.');
+});
+
+test('a structured knowledge answer can arrive after the previous five-second limit', async () => {
+  jest.useFakeTimers();
+  const finish = delayedReply();
+  await click(question);
+  const { signal } = runAgent.mock.calls[0][0];
+  await act(async () => jest.advanceTimersByTime(6000));
+  expect(signal.aborted).toBe(false);
+  await act(async () => finish({ type: 'message', text: '**Что сделать**\n1. Откройте настройки.\n2. Проверьте APN.' }));
+  expect(document.body.textContent).toContain('2. Проверьте APN.');
+  expect(document.body.textContent).not.toContain('Ответ задерживается');
 });
 
 test('an automatic handoff uses only the time left after classification', async () => {
@@ -77,7 +89,7 @@ test('an automatic handoff uses only the time left after classification', async 
   const handoff = jest.spyOn(stand, 'handoff').mockImplementation(() =>
     new Promise((resolve) => { confirm = resolve; }));
   await click(question);
-  await act(async () => jest.advanceTimersByTime(3500));
+  await act(async () => jest.advanceTimersByTime(100000));
   await act(async () => finish({ type: 'handoff', question }));
   expect(handoff).toHaveBeenCalledTimes(1);
   const [, signal] = handoff.mock.calls[0];

@@ -10,8 +10,11 @@ import TopUpSheet from '../components/TopUpSheet';
 
 const SUGGESTED = ['Не работает интернет', 'Почему списались деньги?', 'Сколько у меня осталось ГБ?'];
 const MAX_MESSAGE_LENGTH = 4000;
-// Оставляем время на отрисовку сообщения до пятисекундного лимита.
-const CHAT_WAIT_MS = 4900;
+const configuredChatTimeout = Number(process.env.REACT_APP_CHAT_TIMEOUT_SECONDS);
+const chatTimeoutSeconds = Number.isFinite(configuredChatTimeout) && configuredChatTimeout > 0
+  ? configuredChatTimeout : 100;
+// Даём браузеру получить завершающее событие агента после сетевой задержки.
+const CHAT_WAIT_MS = (chatTimeoutSeconds + 1) * 1000;
 const HANDOFF_UNCONFIRMED = 'Подтверждение от оператора пока не получено. Обращение могло быть зарегистрировано.';
 const now = () => new Date().toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
 let seq = 0;

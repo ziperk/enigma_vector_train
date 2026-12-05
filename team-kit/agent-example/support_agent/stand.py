@@ -16,7 +16,7 @@ from starlette.background import BackgroundTasks
 from .classification_prompt import last_user_message
 from .events import KB_ERROR, LOGIN, PROFILE_ERROR
 from .kb_index import KnowledgeIndex
-from .knowledge import KB_TOPICS, kb_card, validated_articles
+from .knowledge import KB_TOPICS, kb_answer, validated_articles
 from .subscriber import PROFILE_INTENTS, profile_event
 
 
@@ -106,9 +106,12 @@ async def lookup(
                         cached = []
                     if cached:
                         logger.info("kb source=cache intent=%d ms=%.1f", intent, (monotonic() - started) * 1000)
-                        return kb_card(cached, question, intent, query=query)
+                        return kb_answer(cached, question, intent, query=query)
                 params = {"q": f"{KB_TOPICS[intent]} {query}"[:500], "limit": 5}
-            response = await client.get(f"{STAND_URL}{path}", headers=headers, params=params)
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            response = await client.get(f"{STAND_URL}{path}", headers=headers, params=params, timeout=remaining)
         response.raise_for_status()
         if in_kb:
             body = response.json()
@@ -119,7 +122,7 @@ async def lookup(
             if sources and scope is not None and background is not None:
                 background.add_task(index_after_response, kb_index, scope, intent, query, sources, generation)
             logger.info("kb source=stand intent=%d ms=%.1f", intent, (monotonic() - started) * 1000)
-            return kb_card(sources, question, intent, query=query)
+            return kb_answer(sources, question, intent, query=query)
         return profile_event(intent, response.json(parse_float=Decimal), request, question)
     except httpx.HTTPStatusError as exc:
         logger.warning("stand path=%s http_status=%s", path, exc.response.status_code)

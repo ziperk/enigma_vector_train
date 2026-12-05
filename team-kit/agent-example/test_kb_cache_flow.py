@@ -41,7 +41,7 @@ class KnowledgeCacheFlowTests(unittest.TestCase):
                     for line in frame.get("body", b"").splitlines():
                         if line.startswith(b"data: "):
                             event = json.loads(line[6:])
-                            if event["type"] == "card":
+                            if event["type"] == "message" and "**Источник**" in event["text"]:
                                 self.sent_cards.append(event)
 
             await main.app(scope, receive, record)
@@ -81,11 +81,11 @@ class KnowledgeCacheFlowTests(unittest.TestCase):
         with patch.object(index, "store", side_effect=verify_sent) as background:
             first = self.ask()
             background.assert_called_once()
-        self.assertEqual([row["value"] for row in first["rows"]], [ARTICLE["text"]])
-        self.assertEqual(self.ask()["rows"], first["rows"])
+        self.assertTrue(first["text"].startswith(ARTICLE["text"]))
+        self.assertEqual(self.ask()["text"], first["text"])
         paraphrase = "Роуминг в Китае?"
         cached = self.ask(paraphrase)
-        self.assertEqual(cached["rows"], first["rows"])
+        self.assertEqual(cached["text"], first["text"])
         self.assertEqual(cached["buttons"][0]["question"], paraphrase)
         self.assertEqual(self.paths, [("/kb/search", self.alice)])
 
@@ -97,9 +97,9 @@ class KnowledgeCacheFlowTests(unittest.TestCase):
         generic = {"title": "Роуминг", "text": "Мобильный интернет за пределами домашнего региона."}
         turkey = {"title": "Роуминг", "section": "Турция", "text": "В Турции доступен интернет в роуминге."}
         self.answer = httpx.Response(200, json={"results": [generic, turkey, ARTICLE]})
-        expected = [{"label": "Роуминг · Доступность в Китае", "value": ARTICLE["text"]}]
-        self.assertEqual(self.ask()["rows"], expected)
-        self.assertEqual(self.ask()["rows"], expected)
+        expected = f"{ARTICLE['text']}\n\n**Источник** — Роуминг · Доступность в Китае"
+        self.assertEqual(self.ask()["text"], expected)
+        self.assertEqual(self.ask()["text"], expected)
         self.assertEqual(self.paths, [("/kb/search", self.alice)])
 
     def test_empty_unsafe_and_failed_searches_are_retried(self):
@@ -110,7 +110,7 @@ class KnowledgeCacheFlowTests(unittest.TestCase):
         self.answer = httpx.Response(503)
         self.assertEqual(self.ask(), KB_ERROR)
         self.answer = httpx.Response(200, json={"results": [ARTICLE]})
-        self.assertEqual(self.ask()["rows"][0]["value"], ARTICLE["text"])
+        self.assertTrue(self.ask()["text"].startswith(ARTICLE["text"]))
         self.assertEqual(self.paths, [("/kb/search", self.alice)] * 4)
 
     def test_profile_is_fetched_for_each_request(self):
@@ -121,14 +121,14 @@ class KnowledgeCacheFlowTests(unittest.TestCase):
         self.assertEqual(self.paths, [("/profile", self.alice)] * 2)
 
     def test_denial_from_stand_invalidates_previously_cached_results(self):
-        self.assertEqual(self.ask()["type"], "card")
+        self.assertIn("**Источник**", self.ask()["text"])
         self.answer = httpx.Response(401)
         self.assertEqual(self.ask("Роуминг в Аргентине?"), LOGIN)
         self.assertEqual(self.ask(), LOGIN)
         self.assertEqual(self.paths, [("/kb/search", self.alice)] * 3)
 
     def test_expired_session_cannot_read_its_warm_cache(self):
-        self.assertEqual(self.ask()["type"], "card")
+        self.assertIn("**Источник**", self.ask()["text"])
         self.answer = httpx.Response(401)
         with patch.object(stand, "time", return_value=time.time() + 7200):
             self.assertEqual(self.ask(), LOGIN)

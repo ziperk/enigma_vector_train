@@ -45,7 +45,8 @@ async def handle(request: str, history: list[dict], authorization: str,
     if not subscriber.text:
         yield ask_for_request(state)
         return
-    async with httpx.AsyncClient(timeout=5) as client:
+    # Чтение ответа модели ограничивает общий дедлайн классификации.
+    async with httpx.AsyncClient(timeout=httpx.Timeout(5.0, read=None)) as client:
         try:
             route = await classify(client, context, deadline=deadline)
         except ClassificationUnavailable:

@@ -15,6 +15,19 @@ def jev_answers(goal, decision, *, purpose="undisclosed", authority="ordinary", 
 
 
 class ProviderOutputTests(unittest.IsolatedAsyncioTestCase):
+    async def test_deepseek_uses_json_output_without_thinking(self):
+        def reply(request):
+            payload = json.loads(request.content)
+            self.assertEqual(payload["thinking"], {"type": "disabled"})
+            self.assertEqual(payload["response_format"], {"type": "json_object"})
+            content = json.dumps({"topic": "motif", "intent_id": 15, "decision": "self"})
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+        model = ModelProvider("fallback_llm", "https://api.deepseek.com", "deepseek-flash", "fixture")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+            result = await model.predict(client, {"message": "Какой баланс?", "history": []}, {})
+        self.assertEqual(result.intent_id, 15)
+
     async def predict(self, source, body, *, min_confidence=None):
         content = body if isinstance(body, str) else json.dumps(body)
         transport = httpx.MockTransport(lambda request: httpx.Response(200, content=content))

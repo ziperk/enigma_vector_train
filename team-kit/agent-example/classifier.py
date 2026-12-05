@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import math
 import os
 from collections.abc import Mapping
 from time import monotonic
@@ -13,7 +14,18 @@ from support_agent.model_providers import LowConfidence, ModelProvider, fallback
 
 
 logger = logging.getLogger("uvicorn.error")
-CHAT_TIMEOUT = 5.0
+DEFAULT_CHAT_TIMEOUT = 100.0
+
+
+def _chat_timeout() -> float:
+    try:
+        seconds = float(os.getenv("CHAT_TIMEOUT_SECONDS", str(DEFAULT_CHAT_TIMEOUT)))
+    except ValueError:
+        return DEFAULT_CHAT_TIMEOUT
+    return seconds if math.isfinite(seconds) and seconds > 0 else DEFAULT_CHAT_TIMEOUT
+
+
+CHAT_TIMEOUT = _chat_timeout()
 FALLBACK_DELAY = 1.5
 HANDLER_RESERVE = 1.0
 DEFAULT_MIN_CONFIDENCE = 0.75

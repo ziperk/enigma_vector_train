@@ -36,7 +36,10 @@ class DialogueStateTests(unittest.TestCase):
             }})
         if request.url.path == "/kb/search":
             self.kb_query = request.url.params["q"]
-            return httpx.Response(200, json={"results": [{"title": "Роуминг", "text": "Условия связи."}]})
+            return httpx.Response(200, json={"results": [
+                {"title": "Роуминг", "text": "В Турции доступен мобильный интернет."},
+                {"title": "Роуминг", "text": "В Египте доступен мобильный интернет."},
+            ]})
         self.assertEqual((request.method, request.url.path), ("GET", "/profile"))
         return httpx.Response(200, json={"billing": {
             "balance": [{"sum": "75"}],
@@ -189,7 +192,7 @@ class DialogueStateTests(unittest.TestCase):
             {"role": "user", "content": "Хочу заблокировать номер"},
             {"role": "assistant", "content": history[1]["content"]},
             {"role": "user", "content": "Роуминг в Турции?"},
-            {"role": "assistant", "content": "Из базы знаний МОТИВ\nРоуминг: Условия связи."},
+            {"role": "assistant", "content": "В Турции доступен мобильный интернет.\n\n**Источник** — Роуминг"},
         ])
 
     def test_switch_to_service_with_missing_name_sets_new_pending_question(self):

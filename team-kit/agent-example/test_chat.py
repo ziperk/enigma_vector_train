@@ -70,6 +70,7 @@ class ChatTests(unittest.TestCase):
             context = json.loads(payload["messages"][-1]["content"])
             if request.url.host == "fallback.test":
                 self.assertEqual(request.headers["Authorization"], "Bearer backup-key")
+                self.assertIsNone(request.extensions["timeout"]["read"])
                 self.assertEqual(context, self.context)
                 labels = self.backup
             else:
@@ -166,7 +167,7 @@ class ChatTests(unittest.TestCase):
                 await asyncio.sleep(1)
             return self.respond(request)
 
-        with patch.object(self, "respond_with_failures", delayed):
+        with patch.object(self, "respond_with_failures", delayed), patch("main.CHAT_TIMEOUT", 5):
             start = monotonic()
             events = self.read_events("Сколько у меня денег?")
             elapsed = monotonic() - start
@@ -399,6 +400,7 @@ class ChatTests(unittest.TestCase):
 
     def test_kb_search_uses_redacted_followup_context(self):
         self.route = ("motif", 10, "self")
+        self.kb = {"results": [{"title": "Роуминг", "text": "В Турции доступен мобильный интернет."}]}
         self.enable_backup()
         self.backup["intent_id"] = 10
         history = [
@@ -417,7 +419,7 @@ class ChatTests(unittest.TestCase):
                 self.timeout = timeout
                 self.calls.clear()
                 events = self.read_events("  А в Турции?  ", history=history)
-                self.assertEqual(events[-1]["type"], "card")
+                self.assertIn("В Турции доступен мобильный интернет.", events[-1]["text"])
                 self.assertEqual(self.calls, [*endpoints, "/kb/search"])
                 self.assertEqual(self.context, {
                     "message": "А в Турции?",
@@ -533,10 +535,10 @@ class ChatTests(unittest.TestCase):
             (5, "Почему платёж не зачислился?", {"title": "Платёж не зачислился"}, "/profile"),
             (6, "Почему номер заблокирован?", {"type": "message"}, None),
             (7, "Интернет медленный", {"type": "message"}, "/profile"),
-            (8, "Как сменить тариф?", {"title": "Из базы знаний МОТИВ"}, "/kb/search"),
+            (8, "Как сменить тариф?", {"type": "message"}, "/kb/search"),
             (9, "Отключите Кино", {"title": "Изменение услуги"}, "/profile"),
-            (10, "Какие условия роуминга в Египте?", {"title": "Из базы знаний МОТИВ"}, "/kb/search"),
-            (11, "Как настроить режим модема?", {"title": "Из базы знаний МОТИВ"}, "/kb/search"),
+            (10, "Какие условия роуминга в Египте?", {"type": "message"}, "/kb/search"),
+            (11, "Как настроить режим модема?", {"type": "message"}, "/kb/search"),
             (12, "Когда следующая абонплата?", {"title": "Абонплата"}, "/profile"),
             (14, "Добавьте 3 гигабайта", {"title": "Изменение услуги"}, "/profile"),
         ]:
