@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { runAgent } from '../agent';
 import { actionKey, asHistoryText, buildRequestHistory } from '../chatHistory';
 import { redactChatText } from '../chatPrivacy';
-import { chatSecrets, confirmService, getSessionSignal, getToken, handoff, loadChat, saveChat, withToken } from '../stand';
+import { chatSecrets, confirmService, getSessionSignal, getToken, getProfile, handoff, loadChat, saveChat, withToken } from '../stand';
 import { IconBack, IconBot, IconSend } from '../icons';
 import ChatMessage from '../components/ChatMessage';
 import ServiceSheet from '../components/ServiceSheet';
@@ -180,12 +180,22 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     }
   };
 
-  const onServiceConfirm = async (queryId, code) => {
+  const onServiceConfirm = async (queryId, code, action) => {
     const key = actionKey(sheet);
     if (sessionSignal.aborted || !reserveAction(key)) return null;
     try {
       const result = await confirmService(queryId, code);
-      return sessionSignal.aborted ? null : result;
+      if (sessionSignal.aborted) return null;
+      let active;
+      try {
+        const profile = await getProfile();
+        active = profile.available_services?.find((service) => Number(service.id) === Number(sheet.service_id))?.is_active;
+      } catch {
+        // Подтверждение уже прошло. Ошибка чтения профиля не должна повторно отправлять SMS-код.
+      }
+      const expectedActive = action === 'activate';
+      const verified = typeof active === 'boolean' && active === expectedActive;
+      return sessionSignal.aborted ? null : { ...result, verified };
     } catch (error) {
       if (sessionSignal.aborted) return null;
       if ([10200, 10201, 10202, 10203, 10210, 10211, 10212, 10213].includes(error.code)) {
@@ -204,7 +214,9 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
   const onServiceDone = (r, reason) => {
     setSheet(null);
     push({ role: 'assistant', system: true,
-      text: `✅ ${r.message}${reason ? `\nПричина отключения — ${reason}.` : ''}` });
+      text: r.verified
+        ? `✅ ${r.message}${reason ? `\nПричина отключения — ${reason}.` : ''}`
+        : 'Стенд принял подтверждение. Профиль пока не подтверждает новый статус услуги.' });
     onProfileChanged?.();
   };
 
@@ -266,10 +278,10 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
       </div>
 
       {topUp && <TopUpSheet amount={topUp.amount} onClose={() => setTopUp(null)}
-        onDone={() => {
-          setTopUp(null);
+        onDone={(payment) => {
+          push({ role: 'assistant', system: true,
+            text: `✅ Оплата подтверждена. Сумма пополнения — ${Number(payment.amount_rub).toLocaleString('ru-RU')} ₽.` });
           onProfileChanged?.();
-          if (persona === 'assistant') send('Проверьте последнее пополнение счёта');
         }} />}
       {sheet && <ServiceSheet button={sheet} onConfirm={onServiceConfirm} onDone={onServiceDone} onClose={() => setSheet(null)} />}
     </>

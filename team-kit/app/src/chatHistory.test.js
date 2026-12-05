@@ -100,7 +100,7 @@ test('operator-only services and the handoff button start in a collapsed section
   expect(saved.card.rows[1].requires_operator).toBe(true);
 });
 
-test('deactivation asks for a reason before SMS and records it only after confirmation', async () => {
+test.each([false, true])('deactivation checks the profile after SMS confirmation (active: %s)', async (active) => {
   stand.getProfile.mockResolvedValue({
     available_services: [{ id: 81, name: 'Кино', is_active: true, can_deactivate: true }],
   });
@@ -129,28 +129,49 @@ test('deactivation asks for a reason before SMS and records it only after confir
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '123456');
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
+  confirmService.mockImplementationOnce(async () => {
+    stand.getProfile.mockResolvedValue({
+      available_services: [{ id: 81, is_active: active }],
+    });
+    return { message: 'Услуга отключена.' };
+  });
   await click('Подтвердить');
   expect(confirmService).toHaveBeenCalledWith('ticket', '123456');
-  expect(document.body.textContent).toContain('Причина отключения — Больше не нужна.');
+  expect(confirmService).toHaveBeenCalledTimes(1);
+  if (active) {
+    expect(document.body.textContent).toContain('Профиль пока не подтверждает новый статус услуги');
+    expect(document.body.textContent).not.toContain('Услуга отключена.');
+  } else {
+    expect(document.body.textContent).toContain('Причина отключения — Больше не нужна.');
+  }
 });
 
-test('reporting a payment requests a read-only check in chat without creating another link', async () => {
+test.each(['paid', 'expired'])('checks the exact payment without creating another link (%s)', async (status) => {
   const createLink = jest.spyOn(stand, 'createPaymentLink').mockResolvedValue({
-    amount_rub: 100, url: 'https://example.test/pay',
+    payment_id: 'p-100', amount_rub: 100, url: 'https://example.test/pay',
   });
+  const checkPayment = jest.spyOn(stand, 'getPaymentStatus')
+    .mockResolvedValueOnce({ status: 'pending' })
+    .mockResolvedValueOnce({ status });
   runAgent.mockReturnValueOnce([{
     type: 'message', text: 'Можно пополнить счёт.', buttons: [{ kind: 'topup', label: 'Пополнить', amount: 100 }],
-  }]).mockReturnValueOnce([{
-    type: 'card', title: 'Платежи по вашему счёту', rows: [{ label: 'Платежи в профиле', value: '0' }],
   }]);
+
   await click(question);
   await click('Пополнить');
   await click('Продолжить');
   await click('Я оплатил(а)');
+  expect(checkPayment).toHaveBeenCalledWith('p-100');
+  expect(document.body.textContent).toContain('Платёж пока не подтверждён');
+  expect(document.body.textContent).not.toContain('Оплата подтверждена.');
+
+  await click('Проверить ещё раз');
+  expect(checkPayment.mock.calls).toEqual([['p-100'], ['p-100']]);
   expect(createLink).toHaveBeenCalledTimes(1);
-  expect(runAgent.mock.calls[1][0].message).toBe('Проверьте последнее пополнение счёта');
-  expect(document.body.textContent).toContain('Платежи по вашему счёту');
-  expect(document.body.textContent).not.toContain('баланс уже обновился');
+  expect(runAgent).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).toContain(
+    status === 'paid' ? 'Оплата подтверждена.' : 'Срок действия ссылки истёк.',
+  );
 });
 
 test('a session waits for the final reply even when it takes longer than six seconds', async () => {

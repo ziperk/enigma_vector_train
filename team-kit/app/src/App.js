@@ -97,7 +97,7 @@ export default function App() {
                 onBack={() => setScreen(prev)} onProfileChanged={loadProfile} />
             </div>
           )}
-          {topUp && <TopUpSheet onClose={() => setTopUp(false)} onDone={() => { setTopUp(false); loadProfile(); }} />}
+          {topUp && <TopUpSheet onClose={() => setTopUp(false)} onDone={loadProfile} />}
           {menu && <AccountMenu onClose={() => setMenu(false)} onChanged={loadProfile} onLogout={leaveAccount} />}
         </div>
       </div>
