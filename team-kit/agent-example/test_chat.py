@@ -9,16 +9,20 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
-from classifier import CHAT_TIMEOUT
 import main
 from support_agent import stand
 from support_agent.events import RETRY_LATER, CLARIFY, LOGIN, PROFILE_ERROR
+from support_agent.replies import render_reply
+from support_agent.subscriber.operations import LAST_PAYMENT_REQUEST
 
-from test_jev_fixtures import jev_choices
+from test_jev_fixtures import focus_response, jev_choices
 
 
 class ChatTests(unittest.TestCase):
     def setUp(self):
+        # Эти тесты проверяют маршрут и повторы классификации отдельно от формулировки.
+        self.writer = self.enterContext(patch("support_agent.chat.render_reply",
+                                              side_effect=lambda client, event, context: event))
         self.calls = []
         self.provider_failures = {}
         self.timeout = False
@@ -31,16 +35,26 @@ class ChatTests(unittest.TestCase):
         self.profile = httpx.Response(200, json={
             "billing": {"balance": [{"sum": "100.01"}, {"sum": -0.1}]}
         })
-        self.kb = {"results": [{"title": "Справка МОТИВ", "text": "Условия для абонентов."}]}
-        self.app = self.enterContext(TestClient(main.app))
+        self.kb = {"results": [
+            {"title": "Смена тарифа", "text": "Выберите новый тариф в личном кабинете."},
+            {"title": "Настройка режима модема", "text": "Включите режим модема в настройках телефона."},
+            {"title": "Роуминг в Египте", "text": "В Египте доступны звонки в роуминге."},
+            {"title": "Роуминг в Турции", "text": "В Турции доступен мобильный интернет в роуминге."},
+        ]}
         self.enterContext(patch.dict(os.environ, LLM_BASE_URL="https://model.test/v1",
                                      LLM_MODEL="jev-latest", LLM_API_KEY="model-key"))
         self.enterContext(patch.object(stand, "STAND_URL", "https://stand.test"))
         client = httpx.AsyncClient
         self.enterContext(patch.object(httpx, "AsyncClient", side_effect=lambda **kw:
-            client(transport=httpx.MockTransport(self.respond_with_failures), **kw)))
+            client(transport=httpx.MockTransport(lambda req: self.respond_with_failures(req)), **kw)))
+        self.app = self.enterContext(TestClient(main.app))
 
     def respond_with_failures(self, request):
+        if request.url.path == "/v1/systemone":
+            focus = focus_response(json.loads(request.content))
+            if focus is not None:
+                self.assertNotIn("subscriber-token", request.content.decode())
+                return focus
         response = self.respond(request)
         failures = self.provider_failures.get(request.url.path)
         if not failures:
@@ -77,13 +91,13 @@ class ChatTests(unittest.TestCase):
                 self.context = context
                 topic, intent, decision = self.route
                 labels = {"topic": topic, "intent_id": intent, "decision": decision}
-            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(labels)}}]})
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"dialogue_act": "new_request", **labels})}}]})
         self.assertEqual(request.headers["Authorization"], "Bearer model-key")
         self.context = payload["state"]
         if self.timeout:
             raise httpx.ReadTimeout("timeout")
         topic, intent, decision = self.route
-        fields = jev_choices(topic, intent, decision)
+        fields = jev_choices(topic, intent, decision, questions=payload["questions"])
         self.assertEqual(set(payload["questions"]), set(fields))
         return httpx.Response(200, json={"answers": {
             field: {"type": "choice", "choice": value, "confidence": self.confidences.get(field)}
@@ -104,8 +118,10 @@ class ChatTests(unittest.TestCase):
         return [json.loads(frame.removeprefix("data: ")) for frame in frames]
 
     def ask(self, message):
+        before = self.writer.await_count
         events = self.read_events(message)
         self.assertEqual(events[0]["type"], "status")
+        self.assertEqual(self.writer.await_count, before + 1)
         return events[-1]
 
     def enable_backup(self):
@@ -158,39 +174,19 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(events[-1]["classification"], {"topic": "motif", "intent_id": 1, "decision": "self"})
                 self.assertEqual(events[-1]["buttons"][0]["service_id"], 1244)
 
-    def test_slow_profile_returns_final_response_within_five_seconds(self):
+    def test_slow_profile_still_delivers_one_checked_balance(self):
         async def delayed(request):
             if request.url.path == "/profile":
-                await asyncio.sleep(8)
-            else:
-                await asyncio.sleep(1)
+                await asyncio.sleep(6.1)
             return self.respond(request)
 
         with patch.object(self, "respond_with_failures", delayed):
             start = monotonic()
             events = self.read_events("Сколько у меня денег?")
-            elapsed = monotonic() - start
-        self.assertEqual([event["type"] for event in events], ["status", "status", "error"])
-        self.assertEqual(events[-1], PROFILE_ERROR)
-        self.assertLess(elapsed, 5)
-
-    def test_stalled_stream_ends_with_one_retry_message(self):
-        cancelled = []
-
-        async def stalled(*args, **kwargs):
-            try:
-                for _ in range(20):
-                    yield {"type": "status", "label": "Проверяю…"}
-                    await asyncio.sleep(0.02)
-                yield {"type": "message", "text": "Поздний ответ"}
-            finally:
-                cancelled.append(True)
-
-        with patch("main.handle", stalled), patch("main.CHAT_TIMEOUT", main.DELIVERY_RESERVE + 0.1):
-            events = self.read_events("Вопрос")
-        self.assertEqual(events[0]["type"], "status")
-        self.assertEqual([event for event in events if event["type"] != "status"], [RETRY_LATER])
-        self.assertTrue(cancelled)
+        self.assertGreaterEqual(monotonic() - start, 6)
+        self.assertEqual([event["type"] for event in events], ["status", "status", "card"])
+        self.assertEqual(events[-1]["rows"], [{"label": "Баланс", "value": "99,91 ₽"}])
+        self.writer.assert_awaited_once()
 
     def test_primary_recovers_on_third_retry(self):
         self.enable_backup()
@@ -214,13 +210,6 @@ class ChatTests(unittest.TestCase):
         with patch("classifier.CHAT_RETRY_DELAY", 0):
             self.assertEqual(self.ask("Баланс"), RETRY_LATER)
         self.assertEqual(self.calls, ["/v1/systemone"] + ["/v1/chat/completions"] * 4)
-
-    def test_primary_uses_fallback_when_retry_delay_exceeds_budget(self):
-        self.enable_backup()
-        self.provider_failures["/v1/systemone"] = [503]
-        with patch("classifier.CHAT_RETRY_DELAY", CHAT_TIMEOUT + 1):
-            self.assertEqual(self.ask("Баланс")["title"], "Ваш счёт")
-        self.assertEqual(self.calls, ["/v1/systemone", "/v1/chat/completions", "/profile"])
 
     def test_contextual_gpt_connection_errors_share_one_retry_limit(self):
         path = "/v1/chat/completions"
@@ -261,16 +250,12 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(self.ask("Баланс")["title"], "Ваш счёт")
                 self.assertEqual(self.calls, ["/v1/systemone", "/v1/chat/completions", "/profile"])
 
-    def test_invalid_labels_and_budget(self):
+    def test_invalid_labels_from_both_models(self):
         self.enable_backup()
         self.route = ("motif", 99, "self")
         self.backup["intent_id"] = "15"
         self.assertEqual(self.ask("Баланс"), RETRY_LATER)
         self.assertEqual(self.calls, ["/v1/systemone", "/v1/chat/completions"])
-        self.calls.clear()
-        with patch("classifier.HANDLER_RESERVE", CHAT_TIMEOUT):
-            self.assertEqual(self.ask("Баланс"), RETRY_LATER)
-        self.assertEqual(self.calls, [])
 
     def test_valid_routes_skip_backup(self):
         self.enable_backup()
@@ -357,6 +342,14 @@ class ChatTests(unittest.TestCase):
             with self.subTest(authorization=authorization):
                 self.assertEqual(self.read_events("Баланс", authorization=authorization), [LOGIN])
                 self.assertEqual(self.calls, [])
+                self.writer.assert_not_awaited()
+
+    def test_check_payment_after_checkout_reads_authorized_profile(self):
+        event = self.ask(LAST_PAYMENT_REQUEST)
+        self.assertEqual(self.calls, ["/profile"])
+        self.assertEqual(event["classification"]["intent_id"], 5)
+        self.assertEqual(event["rows"][0], {"label": "Баланс", "value": "99,91 ₽"})
+        self.writer.assert_awaited_once()
 
     def test_handoff_forwards_a_redacted_post_to_the_stand(self):
         requests = []
@@ -418,6 +411,8 @@ class ChatTests(unittest.TestCase):
                 self.calls.clear()
                 events = self.read_events("  А в Турции?  ", history=history)
                 self.assertEqual(events[-1]["type"], "card")
+                self.assertIn("В Турции доступен мобильный интернет", events[-1]["text"])
+                self.assertNotIn("Египте", events[-1]["text"])
                 self.assertEqual(self.calls, [*endpoints, "/kb/search"])
                 self.assertEqual(self.context, {
                     "message": "А в Турции?",
@@ -502,10 +497,55 @@ class ChatTests(unittest.TestCase):
                 self.assertIn(expected, event["text"])
                 self.assertEqual(self.calls, ["/v1/systemone"])
 
+    def test_chat_delivers_generated_text_after_routing(self):
+        history = [{"role": "user", "content": "Ранее я спрашивал про связь. Код 456789."},
+                   {"role": "assistant", "content": "Уточните ваш вопрос о связи."}]
+        previous_handler = self.respond_with_failures
+        self.profile = httpx.Response(503)
+        requests = []
+
+        def respond(request):
+            if request.url.host != "writer.test":
+                return previous_handler(request)
+            self.assertEqual(request.headers["Authorization"], "Bearer writer-key")
+            model_input = json.loads(json.loads(request.content)["messages"][-1]["content"])
+            conversation = model_input["диалог"]
+            self.assertEqual([turn["role"] for turn in conversation["history"]], ["user", "assistant"])
+            self.assertIn("Ранее я спрашивал про связь", conversation["history"][0]["content"])
+            self.assertEqual(conversation["history"][1]["content"], history[1]["content"])
+            self.assertNotIn("456789", str(model_input))
+            self.assertNotIn("subscriber-token", str(model_input))
+            requests.append(conversation["message"])
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+                "message": {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)}}]})
+
+        with patch("support_agent.chat.render_reply", render_reply), patch.object(self, "respond_with_failures", respond), \
+                patch.dict(os.environ, RESPONSE_LLM_BASE_URL="https://writer.test/v1",
+                           RESPONSE_LLM_MODEL="writer", RESPONSE_LLM_API_KEY="writer-key"):
+            for question, route, kind, answer in [
+                ("Посоветуй фильм", ("off_topic", 0, "handoff"), "message",
+                 {"text": "Я могу помочь вам с вопросами о связи МОТИВ."}),
+                ("Здравствуйте", ("unclear", 0, "clarify"), "message",
+                 {"text": "Какая услуга МОТИВ вас интересует?"}),
+                ("Какой у меня баланс?", ("motif", 15, "self"), "error",
+                 {"text": "Сейчас данные счёта недоступны. Попробуйте позже."}),
+                ("Позовите оператора", ("motif", 6, "handoff"), "handoff",
+                 {"text": "Этот вопрос поможет решить специалист.", "summary": "Абонент просит помощи специалиста."}),
+            ]:
+                with self.subTest(question=question):
+                    self.route = route
+                    requests.clear()
+                    events = self.read_events(question, history=history)
+                    self.assertEqual(requests, [question])
+                    self.assertTrue(all(event["type"] == "status" for event in events[:-1]))
+                    self.assertEqual(events[-1]["type"], kind)
+                    self.assertEqual(events[-1]["text"], answer["text"])
+
     def test_profile_errors(self):
         for response, expected in [
             (httpx.Response(401), LOGIN),
-            (httpx.Response(200, json={"billing": {"balance": []}}), PROFILE_ERROR),
+            (httpx.Response(200, json={"billing": {"balance": []}}),
+             {**PROFILE_ERROR, "dialogue_state": {"active_intent": 15}}),
         ]:
             self.profile = response
             self.assertEqual(self.ask("Баланс"), expected)
@@ -529,13 +569,13 @@ class ChatTests(unittest.TestCase):
             (1, "Не работает интернет", {"type": "message"}, "/profile"),
             (3, "Нет связи", {"type": "message"}, None),
             (4, "Почему списали деньги?", {"title": "Операции из детализации"}, "/profile"),
-            (5, "Почему платёж не зачислился?", {"title": "Платёж не зачислился"}, "/profile"),
+            (5, "Почему платёж не зачислился?", {"title": "Платежи по вашему счёту"}, "/profile"),
             (6, "Почему номер заблокирован?", {"type": "message"}, None),
             (7, "Интернет медленный", {"type": "message"}, "/profile"),
-            (8, "Как сменить тариф?", {"title": "Из базы знаний МОТИВ"}, "/kb/search"),
+            (8, "Как сменить тариф?", {"text": "Выберите новый тариф в личном кабинете."}, "/kb/search"),
             (9, "Отключите Кино", {"title": "Изменение услуги"}, "/profile"),
-            (10, "Какие условия роуминга в Египте?", {"title": "Из базы знаний МОТИВ"}, "/kb/search"),
-            (11, "Как настроить режим модема?", {"title": "Из базы знаний МОТИВ"}, "/kb/search"),
+            (10, "Какие условия роуминга в Египте?", {"text": "В Египте доступны звонки в роуминге."}, "/kb/search"),
+            (11, "Как настроить режим модема?", {"text": "Включите режим модема в настройках телефона."}, "/kb/search"),
             (12, "Когда следующая абонплата?", {"title": "Абонплата"}, "/profile"),
             (14, "Добавьте 3 гигабайта", {"title": "Изменение услуги"}, "/profile"),
         ]:

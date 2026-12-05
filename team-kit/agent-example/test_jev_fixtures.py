@@ -1,5 +1,17 @@
 """Варианты ответа Jev для HTTP-фикстур чата."""
 
+import httpx
+
+
+def focus_response(payload):
+    if "focus" in payload.get("questions", {}):
+        assert set(payload["state"]) == {"message"}
+        answers = {"focus": {"type": "choice", "choice": "none", "confidence": 1}}
+        if "discarded" in payload["questions"]:
+            answers["discarded"] = {"type": "choice", "choice": "no", "confidence": 1}
+        return httpx.Response(200, json={"answers": answers})
+    return None
+
 GOALS = {
     1: "mobile_data_outage",
     2: "current_plan",
@@ -27,10 +39,22 @@ def jev_goal(intent, decision):
     return GOALS.get(intent, "unknown_choice")
 
 
-def jev_choices(topic, intent_id, decision, **extra):
+def jev_choices(topic, intent_id, decision, *, questions=(), **extra):
     purpose = "undisclosed"
     if intent_id == 6:
         purpose = {"self": "preserve", "clarify": "undisclosed", "handoff": "retire"}[decision]
     target = {11: "device_function", 14: "account_option"}.get(intent_id, "other")
-    return {"topic": topic, "intent_id": jev_goal(intent_id, decision), "decision": decision,
-            "number_use": purpose, "authority": "ordinary", "connection_target": target, **extra}
+    choices = {"topic": topic, "intent_id": jev_goal(intent_id, decision), "decision": decision,
+               "number_use": purpose, "authority": "ordinary", "connection_target": target, **extra}
+    return conversation_choices(questions, choices)
+
+
+def conversation_choices(questions, choices):
+    choices = dict(choices)
+    if "dialogue_act" in questions:
+        choices.setdefault("dialogue_act", "new_request")
+    if "alternative_intent" in questions or "dialogue_act" in choices:
+        choices["alternative_intent"] = str(choices.get("alternative_intent") or "none")
+    if "reference_turn" in questions:
+        choices["reference_turn"] = str(choices.get("reference_turn", 0))
+    return choices

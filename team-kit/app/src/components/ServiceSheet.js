@@ -44,7 +44,8 @@ export default function ServiceSheet({ button, onConfirm, onDone, onClose }) {
   const canSend = Boolean(item && (!deactivating || (canDeactivate && reason)));
 
   const send = async () => {
-    if (!canSend || step !== 'confirm') return;
+    if (pending.current || !canSend || step !== 'confirm') return;
+    pending.current = true;
     setError('');
     setStep('sending');
     try {
@@ -67,8 +68,8 @@ export default function ServiceSheet({ button, onConfirm, onDone, onClose }) {
     setError('');
     setStep('confirming');
     try {
-      const r = await confirmService(query.query_id, code.trim());
-      onDone(r, deactivating && reason !== 'skip' ? DEACTIVATION_REASONS[reason] : undefined);
+      const r = await onConfirm(query.query_id, code.trim());
+      if (r) onDone(r, deactivating && reason !== 'skip' ? DEACTIVATION_REASONS[reason] : undefined);
     } catch (e) {
       setError(e.message);
       // Код истёк, попытки кончились, запрос не найден — нужен новый код.

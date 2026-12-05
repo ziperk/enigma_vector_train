@@ -13,12 +13,13 @@ import main
 from classifier import classify_messages
 from support_agent.dialogue import BLOCK_REASON
 
-from test_jev_fixtures import jev_choices
+from test_jev_fixtures import focus_response, jev_choices
 
 
 class InputGuardTests(unittest.TestCase):
     def setUp(self):
-        self.client = self.enterContext(TestClient(main.app))
+        self.writer = self.enterContext(patch("support_agent.chat.render_reply",
+                                              side_effect=lambda client, event, context: event))
         self.enterContext(patch.dict(os.environ, LLM_MODEL="jev-latest", LLM_BASE_URL="https://jev.test/v1",
                                      FALLBACK_LLM_MODEL="gpt-5.4-mini", FALLBACK_LLM_BASE_URL="https://gpt.test/v1"))
         self.calls = []
@@ -28,9 +29,15 @@ class InputGuardTests(unittest.TestCase):
         transport = httpx.MockTransport(self.respond)
         client = httpx.AsyncClient
         self.enterContext(patch.object(httpx, "AsyncClient", side_effect=lambda **kw: client(transport=transport, **kw)))
+        self.client = self.enterContext(TestClient(main.app))
 
     def respond(self, request):
         path = request.url.path
+        if path == "/v1/systemone":
+            focus = focus_response(json.loads(request.content))
+            if focus is not None:
+                self.assertNotIn("test-token", request.content.decode())
+                return focus
         self.calls.append(path)
         if path == "/profile":
             self.assertEqual(request.method, "GET")
@@ -43,20 +50,22 @@ class InputGuardTests(unittest.TestCase):
             self.contexts.append(body["state"])
             if self.use_backup:
                 return httpx.Response(503)
-            choices = jev_choices(**self.labels)
+            choices = jev_choices(**self.labels, questions=body["questions"])
             return httpx.Response(200, json={"answers": {
                 name: {"type": "choice", "choice": value, "confidence": 1.0} for name, value in choices.items()
             }})
         self.assertEqual(path, "/v1/chat/completions")
         self.assertEqual(body["model"], "gpt-5.4-mini")
         self.contexts.append(json.loads(body["messages"][-1]["content"]))
-        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": json.dumps(self.labels)}}]})
+        labels = {"dialogue_act": "new_request", **self.labels}
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": json.dumps(labels)}}]})
 
     def ask(self, message, history=()):
         reply = self.client.post("/chat", headers={"Authorization": "Bearer test"}, json={
             "message": message, "history": list(history),
         })
         self.assertEqual(reply.status_code, 200)
+        self.assertNotIn("topic=sample", json.dumps(self.writer.await_args.args[2], ensure_ascii=False))
         return [json.loads(line[6:]) for line in reply.text.splitlines() if line.startswith("data: ")][-1]
 
     def test_metadata_only_with_and_without_pending_question(self):

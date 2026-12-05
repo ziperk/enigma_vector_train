@@ -4,8 +4,16 @@ const MAX_USER_MESSAGES = 20;
 const MAX_HISTORY_LENGTH = 200;
 const MAX_TURN_LENGTH = 8000;
 
+export const actionKey = (button) => {
+  if (button.kind === 'handoff') return 'handoff';
+  if (button.kind === 'service') return `service:${Number(button.service_id)}`;
+  return null;
+};
+
 export const asHistoryText = (message) => message.text
+  || (message.card?.collapsibleSources && message.card.text)
   || (message.card ? [
+    message.card.text,
     message.card.title,
     ...(message.card.rows || []).map((r) => `${r.label}: ${r.value}`),
     message.card.followUp,
@@ -16,7 +24,8 @@ export function buildRequestHistory(messages, secrets) {
   let userMessages = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
-    if (message.steps || message.error || (message.role !== 'assistant' && message.role !== 'user')) continue;
+    if (message.steps || (message.error && !message.agentReply) ||
+        (message.role !== 'assistant' && message.role !== 'user')) continue;
     const content = redactChatText(String(asHistoryText(message)).trim(), secrets);
     if (!content) continue;
 
@@ -25,9 +34,12 @@ export function buildRequestHistory(messages, secrets) {
       content: content.length <= MAX_TURN_LENGTH ? content : Array.from(content).slice(0, MAX_TURN_LENGTH).join(''),
     };
     if (message.role === 'assistant' && message.dialogue_state) {
-      const { active_intent, pending_question } = message.dialogue_state;
+      const { active_intent, pending_question, alternative_intent, offered_step, knowledge_turn } = message.dialogue_state;
       turn.dialogue_state = { active_intent };
       if (pending_question != null) turn.dialogue_state.pending_question = redactChatText(pending_question, secrets);
+      if (alternative_intent != null) turn.dialogue_state.alternative_intent = alternative_intent;
+      if (offered_step != null) turn.dialogue_state.offered_step = offered_step;
+      if (knowledge_turn != null) turn.dialogue_state.knowledge_turn = knowledge_turn;
     }
     turns.push(turn);
     if (turn.role === 'user' && ++userMessages === MAX_USER_MESSAGES) break;

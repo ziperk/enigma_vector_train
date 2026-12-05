@@ -1,4 +1,4 @@
-// Клиент стенда Мотива: вход (по образцу S-02), профиль, база знаний, действия с услугами.
+// Клиент стенда Мотива: вход (по образцу S-02), профиль и действия абонента.
 // Адрес стенда и доступ команды задаются при сборке (см. .env.example):
 //   REACT_APP_STAND_URL, REACT_APP_CLIENT_ID, REACT_APP_CLIENT_SECRET
 // Токен абонента можно передать в адресе, как в WebView приложения: ?token=<access_token>
@@ -26,6 +26,7 @@ export class StandError extends Error {
 
 let session = load();
 let sessionController = new AbortController();
+let refreshInFlight = null;
 
 function load() {
   try {
@@ -80,9 +81,10 @@ export function loadChat() {
 export function saveChat(messages, persona, usedActions) {
   if (!session?.msisdn) return;
   try {
-    if (messages.length === 0 && usedActions.length === 0) window.sessionStorage.removeItem(CHAT_KEY);
+    const history = messages.filter((message) => !message.steps);
+    if (history.length === 0 && usedActions.length === 0) window.sessionStorage.removeItem(CHAT_KEY);
     else window.sessionStorage.setItem(CHAT_KEY, JSON.stringify({
-      subscriber: session.msisdn, messages: redactStoredMessages(messages, chatSecrets()), persona, usedActions,
+      subscriber: session.msisdn, messages: redactStoredMessages(history, chatSecrets()), persona, usedActions,
     }));
   } catch { /* хранилище недоступно — история остаётся в памяти */ }
 }
@@ -105,6 +107,7 @@ async function tokenRequest(params, signal) {
 function replaceSession(next) {
   sessionController.abort();
   sessionController = new AbortController();
+  refreshInFlight = null;
   save(next);
 }
 
@@ -124,27 +127,34 @@ export function logout() {
   if (new URLSearchParams(window.location.search).get('token')) window.location.search = '';
 }
 
-async function refresh(signal) {
-  if (!session || !session.refresh_token) throw new StandError(401, { message: 'Сессия истекла, войдите заново' });
-  const t = await tokenRequest({ grant_type: 'refresh_token', refresh_token: session.refresh_token }, signal);
-  checkSession(signal);
-  save({ ...session, access_token: t.access_token, refresh_token: t.refresh_token });
+function refresh() {
+  if (!session?.refresh_token) throw new StandError(401, { message: 'Сессия истекла, войдите заново' });
+  if (!refreshInFlight) {
+    const signal = getSessionSignal();
+    refreshInFlight = tokenRequest({ grant_type: 'refresh_token', refresh_token: session.refresh_token }, signal)
+      .then(({ access_token, refresh_token }) => {
+        checkSession(signal);
+        save({ ...session, access_token, refresh_token });
+      })
+      .finally(() => { if (!signal.aborted) refreshInFlight = null; });
+  }
+  return refreshInFlight;
 }
 
-async function call(path, { method = 'GET', body, query, baseUrl = STAND_URL, signal = getSessionSignal() } = {}, retried = false) {
+async function call(path, { method = 'GET', body, baseUrl = STAND_URL, signal = getSessionSignal() } = {}, retried = false) {
   if (!session) throw new StandError(401, { message: 'Нужно войти' });
-  const qs = query ? '?' + new URLSearchParams(query).toString() : '';
-  const r = await fetch(`${baseUrl}${path}${qs}`, {
+  const token = session.access_token;
+  const r = await fetch(`${baseUrl}${path}`, {
     method, signal,
-    headers: { Authorization: `Bearer ${session.access_token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await r.json().catch(() => ({}));
   checkSession(signal);
   if (r.status === 401 && data.code === 10121 && !retried) {
-    await refresh(signal);
+    if (session.access_token === token) await refresh();
     checkSession(signal);
-    return call(path, { method, body, query, baseUrl, signal }, true);
+    return call(path, { method, body, baseUrl, signal }, true);
   }
   if (!r.ok) throw new StandError(r.status, data);
   return data;
@@ -152,7 +162,6 @@ async function call(path, { method = 'GET', body, query, baseUrl = STAND_URL, si
 
 // --- методы стенда ---
 export const getProfile = () => call('/profile');
-export const searchKb = (q, limit = 5) => call('/kb/search', { query: { q, limit } });
 export const checkService = (serviceId, action) =>
   call('/services/check', { method: 'POST', body: { service_id: serviceId, action } });
 export const confirmService = (queryId, code) =>

@@ -20,7 +20,7 @@
 //   { "type": "message", "text": "…", "buttons": [кнопки] }          — ответ (**жирный**, [ссылка](https://…))
 //   { "type": "card", "title": "Ваш тариф", "rows": [{"label": "Баланс", "value": "133,54 ₽"}],
 //     "buttons": [кнопки] }                                          — карточка с цифрами
-//   { "type": "handoff", "summary": "…", "question": "…", "checked": ["…"] }
+//   { "type": "handoff", "text": "…", "summary": "…", "question": "…", "checked": ["…"] }
 //                                                                    — передать оператору (приложение вызовет /handoff)
 //   { "type": "error", "text": "…" }
 //
@@ -53,11 +53,11 @@ export async function* runAgent(ctx) {
  * Верните null или { title, text, message } — на главной появится плашка,
  * кнопка которой откроет чат и отправит message от имени абонента.
  */
-export async function proactiveHint({ profile, token }) {
+export async function proactiveHint({ token, signal }) {
   if (AGENT_URL) {
     try {
       const r = await fetch(AGENT_URL.replace(/\/$/, '') + '/proactive', {
-        method: 'POST',
+        method: 'POST', signal,
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: '{}',
       });
@@ -84,17 +84,23 @@ async function* remoteAgent({ message, history, token, signal }) {
   const reader = r.body.getReader();
   const decoder = new TextDecoder();
   let buf = '';
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    const parts = buf.split('\n\n');
-    buf = parts.pop();
-    for (const chunk of parts) {
-      const data = chunk.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).join('\n');
-      if (!data || data === '[DONE]') continue;
-      try { yield JSON.parse(data); } catch (e) { /* пропускаем битую строку */ }
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      buf += decoder.decode(value, { stream: true });
+      const parts = buf.split('\n\n');
+      buf = parts.pop();
+      for (const chunk of parts) {
+        const data = chunk.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).join('\n');
+        if (!data || data === '[DONE]') continue;
+        try { yield JSON.parse(data); } catch (e) { /* пропускаем битую строку */ }
+      }
     }
+  } finally {
+    // После handoff потребитель завершает чтение до конца потока.
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 }
 

@@ -7,7 +7,7 @@ import HomeScreen from './screens/HomeScreen';
 import SupportScreen from './screens/SupportScreen';
 import ChatScreen from './screens/ChatScreen';
 import LoginScreen from './screens/LoginScreen';
-import { getSession, getProfile, getToken } from './stand';
+import { getSession, getSessionSignal, getProfile, getToken } from './stand';
 import { proactiveHint } from './agent';
 
 // Макет приложения Мотива: Главная (данные со стенда), Поддержка, чат с агентом.
@@ -50,8 +50,8 @@ export default function App() {
     setProfile(null);
     setHint(null);
     loadProfile().then((p) => {
-      if (active && p) proactiveHint({ profile: p, token: getToken() })
-        .then((h) => { if (active) setHint(h); }).catch(() => {});
+      if (active && p) proactiveHint({ token: getToken(), signal: getSessionSignal() })
+        .then((h) => { if (active) setHint(h); });
     });
     return () => { active = false; };
   }, [authed, loadProfile]);
@@ -83,19 +83,14 @@ export default function App() {
           {!authed && <LoginScreen onLogin={() => { setScreen('home'); setAuthed(true); }} />}
 
           {authed && screen === 'home' && (
-            <>
-              <HomeScreen profile={profile} error={profileError} hint={hint}
-                onHint={(h) => goChat(h.message || null, 'home')} onOpenMenu={() => setMenu(true)}
-                onTopUp={() => setTopUp(true)} />
-              <TabBar active="home" onNavigate={setScreen} />
-            </>
+            <HomeScreen profile={profile} error={profileError} hint={hint}
+              onHint={(h) => goChat(h.message || null, 'home')} onOpenMenu={() => setMenu(true)}
+              onTopUp={() => setTopUp(true)} />
           )}
           {authed && screen === 'support' && (
-            <>
-              <SupportScreen onOpenChat={() => goChat(null, 'support')} />
-              <TabBar active="support" onNavigate={setScreen} />
-            </>
+            <SupportScreen onOpenChat={() => goChat(null, 'support')} />
           )}
+          {authed && screen !== 'chat' && <TabBar active={screen} onNavigate={setScreen} />}
           {authed && (
             <div style={{ display: screen === 'chat' ? 'contents' : 'none' }}>
               <ChatScreen key={getSession()?.msisdn} active={screen === 'chat'} seed={seed} onConsumeSeed={() => setSeed(null)}

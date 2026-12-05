@@ -16,6 +16,7 @@ MESSAGE_COLUMNS = ("id", "text")
 SPLIT_COLUMNS = ("id", "split")
 INTENTS = tuple(map(str, range(16)))
 DECISIONS = ("self", "clarify", "handoff")
+LABEL_DOMAINS = {"intent_id": INTENTS, "decision": DECISIONS}
 SPLITS = {"open": "Открытая часть", "control": "Контрольная часть"}
 CONTROL_MACRO_F1 = 0.80
 CONTROL_DECISION_ACCURACY = 0.90
@@ -68,8 +69,7 @@ def load_csv(path, columns, domains=None, expected_ids=None):
 
 
 def load_labels(path, expected_ids):
-    domains = {"intent_id": INTENTS, "decision": DECISIONS}
-    return load_csv(path, COLUMNS, domains, expected_ids)
+    return load_csv(path, COLUMNS, LABEL_DOMAINS, expected_ids)
 
 
 def load_messages(data_dir):
@@ -208,28 +208,32 @@ class EvaluationResult:
 
 
 def score_split(reference, predictions):
-    pairs = [(reference[record_id], predictions[record_id]) for record_id in sorted(reference)]
-    expected = Counter(gold[0] for gold, _ in pairs)
-    predicted = Counter(guess[0] for _, guess in pairs)
-    matched = Counter(gold[0] for gold, guess in pairs if gold[0] == guess[0])
+    expected, predicted, matched = Counter(), Counter(), Counter()
+    decision_counts = Counter()
+    errors = {}
+    for record_id, gold in sorted(reference.items()):
+        guess = predictions[record_id]
+        expected[gold[0]] += 1
+        predicted[guess[0]] += 1
+        if gold[0] == guess[0]:
+            matched[gold[0]] += 1
+        decision_counts[gold[1], guess[1]] += 1
+        if gold != guess:
+            errors[record_id] = (gold, guess)
     f1 = {
         label: 2 * matched[label] / (expected[label] + predicted[label])
         if expected[label] + predicted[label] else 0.0
         for label in INTENTS
     }
-    correct = sum(gold[1] == guess[1] for gold, guess in pairs)
-    errors = {
-        record_id: (gold, predictions[record_id])
-        for record_id, gold in sorted(reference.items()) if gold != predictions[record_id]
-    }
+    correct = sum(count for (gold, guess), count in decision_counts.items() if gold == guess)
     return SplitScores(
-        total=len(pairs),
+        total=len(reference),
         macro_f1=sum(f1.values()) / len(INTENTS),
-        decision_accuracy=correct / len(pairs),
+        decision_accuracy=correct / len(reference),
         correct_decisions=correct,
         intent_support={label: expected[label] for label in INTENTS},
         intent_f1=f1,
-        decision_counts=Counter((gold[1], guess[1]) for gold, guess in pairs),
+        decision_counts=decision_counts,
         errors=errors,
     )
 

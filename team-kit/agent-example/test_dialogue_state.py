@@ -10,33 +10,40 @@ from fastapi.testclient import TestClient
 
 import main
 
-from test_jev_fixtures import jev_choices
+from test_jev_fixtures import conversation_choices, focus_response, jev_choices
 from classifier import ClassificationUnavailable
+from support_agent.dialogue import BALANCE_OFFER, turn_state
 
 
 class DialogueStateTests(unittest.TestCase):
     def setUp(self):
-        self.client = self.enterContext(TestClient(main.app))
         self.enterContext(patch.dict(os.environ, LLM_MODEL="jev-latest", LLM_BASE_URL="https://model.test/v1",
                                      FALLBACK_LLM_BASE_URL="", FALLBACK_LLM_MODEL=""))
         http_client = httpx.AsyncClient
         self.enterContext(patch.object(httpx, "AsyncClient", side_effect=lambda **kw:
             http_client(transport=httpx.MockTransport(self.respond), **kw)))
+        self.client = self.enterContext(TestClient(main.app))
 
     def respond(self, request):
         if request.url.path == "/v1/systemone":
             payload = json.loads(request.content)
+            focus = focus_response(payload)
+            if focus is not None:
+                return focus
             self.model_context = payload["state"]
-            self.assertEqual(set(payload["questions"]), set(self.labels))
-            if "dialogue_act" in self.labels:
-                self.assertIn("active_intent", payload["state"]["dialogue_state"])
+            labels = conversation_choices(payload["questions"], self.labels)
+            self.assertEqual(set(payload["questions"]), set(labels))
             return httpx.Response(200, json={"answers": {
                 name: {"type": "choice", "choice": value, "confidence": 1.0}
-                for name, value in self.labels.items()
+                for name, value in labels.items()
             }})
         if request.url.path == "/kb/search":
             self.kb_query = request.url.params["q"]
-            return httpx.Response(200, json={"results": [{"title": "Роуминг", "text": "Условия связи."}]})
+            return httpx.Response(200, json={"results": [
+                {"title": "Роуминг", "section": "Вьетнам", "text": "Во Вьетнаме доступны звонки в роуминге."},
+                {"title": "Роуминг", "section": "Египет", "text": "В Египте можно принимать SMS в роуминге."},
+                {"title": "Роуминг", "section": "Турция", "text": "В Турции доступен интернет в роуминге."},
+            ]})
         self.assertEqual((request.method, request.url.path), ("GET", "/profile"))
         return httpx.Response(200, json={"billing": {
             "balance": [{"sum": "75"}],
@@ -48,11 +55,12 @@ class DialogueStateTests(unittest.TestCase):
             "available_services": getattr(self, "available_services", []),
         })
 
-    def turn(self, history, text, labels, *, act=None):
+    def turn(self, history, text, labels, *, act=None, **context_choices):
         topic, intent, decision = labels
         self.labels = jev_choices(topic, intent, decision)
         if act:
             self.labels["dialogue_act"] = act
+        self.labels.update(context_choices)
         response = self.client.post("/chat", headers={"Authorization": "Bearer example"},
                                     json={"message": text, "history": history})
         self.assertEqual(response.status_code, 200, response.text)
@@ -61,7 +69,7 @@ class DialogueStateTests(unittest.TestCase):
         event = frames[-1]
         content = event.get("text") or event.get("title") or event.get("summary")
         self.assertIsInstance(content, str, event)
-        if event["type"] == "card":
+        if event["type"] == "card" and not event.get("collapsible_sources"):
             content = "\n".join([content, *(f"{row['label']}: {row['value']}" for row in event["rows"])])
             if event.get("follow_up"):
                 content += "\n" + event["follow_up"]
@@ -96,15 +104,13 @@ class DialogueStateTests(unittest.TestCase):
             with self.subTest(reply=reply):
                 event = self.turn(history, reply, ("motif", intent, "clarify"), act="unanswered")
                 self.assertEqual(event["classification"], {"topic": "motif", "intent_id": 12, "decision": "self"})
-                if reply == "последнее":
-                    self.assertEqual(event["rows"], [{"label": "Последнее списание", "value": "20.11.2026"}])
-                else:
-                    self.assertIn("последнему списанию абонентской платы", event["text"])
+                self.assertEqual(event["rows"], [{"label": "Последнее списание", "value": "20.11.2026"}])
 
     def test_short_roaming_question_with_destination_uses_knowledge_search(self):
         event = self.turn([], "Здравствуйте Роуминг во Вьетнаме", ("motif", 10, "clarify"))
         self.assertEqual(event["classification"]["decision"], "self")
         self.assertEqual(event["title"], "Из базы знаний МОТИВ")
+        self.assertIn("Во Вьетнаме доступны звонки", event["text"])
         self.assertIn("Вьетнаме", self.kb_query)
 
     def test_simple_service_instructions_do_not_force_an_operator(self):
@@ -147,7 +153,7 @@ class DialogueStateTests(unittest.TestCase):
         history = []
         first = self.turn(history, "Когда списание по тарифу?", ("motif", 12, "self"))
         self.assertIn("условиями", first["follow_up"])
-        second = self.turn(history, "да", ("motif", 12, "self"), act="followup")
+        second = self.turn(history, "Да, расскажите", ("motif", 12, "self"), act="accept_offer")
         self.assertEqual(second["type"], "message")
         self.assertIn("должно хватать денег", second["text"])
         self.assertEqual(second["classification"]["intent_id"], 12)
@@ -160,14 +166,99 @@ class DialogueStateTests(unittest.TestCase):
         self.assertEqual(second["rows"], [{"label": "Звонок", "value": "13,00 ₽"}])
         self.assertNotEqual(second["follow_up"], first["follow_up"])
 
-    def test_unchanged_card_prompts_for_a_detail_instead_of_repeating(self):
+    def test_same_profile_facts_remain_available_on_followup(self):
         history = []
         self.turn(history, "Какой у меня тариф?", ("motif", 2, "self"))
+        history[-1]["content"] = "Вот сведения о вашем тарифе.\n" + history[-1]["content"]
         event = self.turn(history, "А что ещё?", ("motif", 2, "self"), act="followup")
-        self.assertEqual(event["type"], "message")
-        self.assertIn("Что уточнить по тарифу", event["text"])
+        self.assertEqual(event["type"], "card")
+        self.assertIn({"label": "Тариф", "value": "Тестовый"}, event["rows"])
         repeated = self.turn(history, "Покажите тариф ещё раз", ("motif", 2, "self"), act="followup")
         self.assertEqual(repeated["type"], "card")
+
+    def test_disambiguation_can_select_either_topic_and_supersede_the_first(self):
+        history = []
+        choice = self.turn(history, "Информация о звонках и платежах", ("motif", 3, "clarify"),
+                           act="ambiguous", alternative_intent=5)
+        self.assertEqual(choice["classification"], {"topic": "motif", "intent_id": 0, "decision": "clarify"})
+        self.assertIn("звонки", choice["text"])
+        self.assertIn("платежа", choice["text"])
+        self.assertEqual([button["kind"] for button in choice["buttons"]], ["reply", "reply"])
+        pending = self.turn(history, "Не понимаю", ("unclear", 0, "clarify"), act="unanswered")
+        self.assertEqual(pending["dialogue_state"], choice["dialogue_state"])
+        payment = self.turn(history, "Второе, я уже пополнил", ("motif", 5, "self"), act="followup")
+        self.assertIn("Платежи", payment["title"])
+        self.assertEqual(payment["dialogue_state"], {"active_intent": 5})
+
+    def test_selecting_a_displayed_read_option_works_without_a_model(self):
+        history = []
+        choice = self.turn(history, "Покажите мой тариф и условия связи в Египте", ("motif", 2, "clarify"),
+                           act="ambiguous", alternative_intent=10)
+        history[-1]["content"] = "Начнём с тарифа или посмотрим условия за границей?"
+        with patch("support_agent.chat.classify", side_effect=ClassificationUnavailable):
+            repeated = self.turn(history, "Помогите выбрать", ("unclear", 0, "clarify"))
+        self.assertEqual(choice["buttons"], repeated["buttons"])
+        history[-1]["content"] = "Могу проверить оба вопроса. Какой сейчас важнее?"
+        for selection in ("Второй вариант", choice["buttons"][1]["label"]):
+            with self.subTest(selection=selection), patch("support_agent.chat.classify") as model:
+                event = self.turn(history.copy(), selection, ("unclear", 0, "clarify"))
+                model.assert_not_called()
+                self.assertIn("В Египте", event["text"])
+                self.assertIn("Египте", self.kb_query)
+
+    def test_confirmed_read_only_offer_and_a_new_request_use_different_sources(self):
+        history = []
+        event = self.turn(history, "Покажите мой счёт", ("motif", 15, "self"))
+        self.assertEqual(event["dialogue_state"]["offered_step"], "review_charges")
+        history[-1]["content"] = "На счёте 75 рублей. Посмотрим историю расходов?"
+        accepted = self.turn(history.copy(), "Покажите, пожалуйста", ("motif", 15, "self"), act="accept_offer")
+        self.assertIn("детализации", accepted["title"])
+        switched = self.turn(history, "Лучше проверьте связь в Турции", ("motif", 10, "self"), act="correction")
+        self.assertIn("В Турции", switched["text"])
+        self.assertNotIn("счёт", self.kb_query)
+
+    def test_only_the_expected_read_step_is_restored_from_history(self):
+        state = {"active_intent": 15}
+        turn = {"role": "assistant", "content": BALANCE_OFFER, "dialogue_state": state}
+        self.assertEqual(turn_state(turn).get("offered_step"), "review_charges")
+        for invalid in ("tariff_allowances", "activate", "handoff"):
+            with self.subTest(invalid=invalid):
+                turn["dialogue_state"] = {**state, "offered_step": invalid}
+                self.assertEqual(turn_state(turn), state)
+
+    def test_search_references_only_the_customer_turn_selected_by_the_model(self):
+        history = [{"role": "user", "content": "Планирую поездку в Египет"},
+                   {"role": "assistant", "content": "Что вас интересует?", "dialogue_state": {"active_intent": 10}},
+                   {"role": "user", "content": "Я раньше платил за звонки в Турции"},
+                   {"role": "assistant", "content": "А что хотите проверить сейчас?", "dialogue_state": {"active_intent": 10}}]
+        event = self.turn(history, "Интересуют именно входящие SMS там", ("motif", 10, "self"),
+                          act="followup", reference_turn=2)
+        self.assertIn("В Египте", event["text"])
+        self.assertIn("в Египет", self.kb_query)
+        self.assertNotIn("Турции", self.kb_query)
+        again = self.turn(history, "А они будут приходить?", ("motif", 10, "self"), act="followup", reference_turn=1)
+        self.assertIn("В Египте", again["text"])
+        self.assertIn("входящие SMS", self.kb_query)
+        self.assertIn("в Египет", self.kb_query)
+        self.assertNotIn("Турции", self.kb_query)
+
+    def test_changing_destination_replaces_it_for_subsequent_roaming_questions(self):
+        labels = ("motif", 10, "self")
+        for replacement in ("А в Турции?", "турция"):
+            with self.subTest(replacement=replacement):
+                history = []
+                self.turn(history, "Будет ли связь в Египте?", labels)
+                self.turn(history, "А там?", labels, act="followup", reference_turn=1)
+                changed = self.turn(history, replacement, labels, act="followup", reference_turn=1)
+                self.assertIn("В Турции", changed["text"])
+                self.assertNotIn("knowledge_turn", changed["dialogue_state"])
+                # У уже открытого чата могла сохраниться ссылка на первую страну.
+                history[-1]["dialogue_state"]["knowledge_turn"] = 3
+                again = self.turn(history, "А мобильный интернет там работает?", labels,
+                                  act="followup", reference_turn=1)
+                self.assertIn("В Турции", again["text"])
+                self.assertNotIn("Егип", self.kb_query)
+                self.assertEqual(again["dialogue_state"]["knowledge_turn"], 2)
 
     def test_deferred_payment_alias_gets_a_specific_answer(self):
         event = self.turn([], "Здравствуйте, как отложеный платёж взять? Надо 720 руб.",
@@ -176,6 +267,13 @@ class DialogueStateTests(unittest.TestCase):
         self.assertIn("обещанный платёж", event["text"])
         self.assertNotIn("точное название", event["text"])
         self.assertEqual([button["kind"] for button in event["buttons"]], ["handoff"])
+
+    def test_reads_article_when_user_has_already_supplied_the_requested_destination(self):
+        history = []
+        self.turn(history, "Доступен ли интернет в Турции?", ("motif", 10, "self"))
+        result = self.turn(history, "Я ведь спрашиваю про Египет.", ("motif", 10, "clarify"), act="correction")
+        self.assertIn("В Египте", result["text"])
+        self.assertTrue(result["collapsible_sources"])
 
     def assert_pending_block(self, event):
         self.assertEqual(event["classification"], {"topic": "motif", "intent_id": 6, "decision": "clarify"})
@@ -281,13 +379,22 @@ class DialogueStateTests(unittest.TestCase):
         next_event = self.turn(history, "Какой у меня тариф?", ("motif", 2, "self"))
         self.assertEqual(next_event["dialogue_state"]["active_intent"], 2)
 
+    def test_close_cannot_automatically_escalate_a_completed_question(self):
+        event = self.turn(self.blocking_question(), "Спасибо, вопрос закрыт.", ("motif", 6, "handoff"), act="close")
+        self.assertEqual(event["type"], "message")
+        self.assertFalse(event.get("dialogue_state"))
+        self.assertFalse(event.get("buttons"))
+
     def test_short_new_topic_uses_only_relevant_history_for_search(self):
         history = self.blocking_question()
         event = self.turn(history, "Роуминг в Турции?", ("motif", 10, "self"), act="new_request")
         self.assertEqual(event["dialogue_state"]["active_intent"], 10)
+        self.assertIn("В Турции доступен интернет", event["text"])
         self.assertIn("Турции", self.kb_query)
         self.assertNotIn("заблокировать", self.kb_query)
-        self.turn(history, "А в Египте?", ("motif", 10, "self"), act="followup")
+        followup = self.turn(history, "А в Египте?", ("motif", 10, "self"), act="followup")
+        self.assertIn("В Египте можно принимать SMS", followup["text"])
+        self.assertNotIn("Турции", followup["text"])
         self.assertIn("Египте", self.kb_query)
         self.assertNotIn("Турции", self.kb_query)
         self.assertNotIn("заблокировать", self.kb_query)
@@ -296,7 +403,7 @@ class DialogueStateTests(unittest.TestCase):
             {"role": "user", "content": "Хочу заблокировать номер"},
             {"role": "assistant", "content": history[1]["content"]},
             {"role": "user", "content": "Роуминг в Турции?"},
-            {"role": "assistant", "content": f"Из базы знаний МОТИВ\nРоуминг: Условия связи.\n{event['follow_up']}"},
+            {"role": "assistant", "content": event["text"]},
         ])
 
     def test_switch_to_activation_lists_all_available_options(self):

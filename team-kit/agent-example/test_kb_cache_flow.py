@@ -108,10 +108,27 @@ class KnowledgeCacheFlowTests(unittest.TestCase):
             self.answer = httpx.Response(200, json=result)
             self.assertEqual(self.ask()["type"], kind)
         self.answer = httpx.Response(503)
-        self.assertEqual(self.ask(), KB_ERROR)
+        self.assertEqual(self.ask(), {**KB_ERROR, "dialogue_state": {"active_intent": 10}})
         self.answer = httpx.Response(200, json={"results": [ARTICLE]})
         self.assertEqual(self.ask()["rows"][0]["value"], ARTICLE["text"])
         self.assertEqual(self.paths, [("/kb/search", self.alice)] * 4)
+
+    def test_semantic_hit_without_price_searches_stand_for_confirmed_price(self):
+        incomplete = {"title": "Роуминг в Бразилии", "section": "Доступность и стоимость",
+                      "text": "В Бразилии доступен роуминг."}
+        self.answer = httpx.Response(200, json={"results": [incomplete]})
+        self.assertIn(incomplete["text"], self.ask("Роуминг в Бразилии?")["text"])
+
+        query = "Стоимость роуминга в Бразилии?"
+        index = main.app.state.kb_index
+        self.assertEqual(index.search(stand.cache_scope(self.alice), 10, query), [incomplete])
+        price = {**incomplete, "text": "Стоимость роуминга в Бразилии — 75 рублей за минуту звонка."}
+        self.answer = httpx.Response(200, json={"results": [price]})
+        for _ in range(2):
+            event = self.ask(query)
+            self.assertIn("75 рублей за минуту", event["text"])
+            self.assertEqual(event["rows"][0]["value"], price["text"])
+        self.assertEqual(self.paths, [("/kb/search", self.alice)] * 2)
 
     def test_profile_is_fetched_for_each_request(self):
         self.classify.return_value = Classification(topic="motif", intent_id=15, decision="self")
