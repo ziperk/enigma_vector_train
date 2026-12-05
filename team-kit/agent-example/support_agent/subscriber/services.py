@@ -2,7 +2,7 @@
 import re
 
 from ..responses.events import ACTIVATION_LIST_TITLE, DEACTIVATION_LIST_TITLE, message, operator
-from .account import number, rubles
+from .account import number, resources_card, rubles
 
 
 PROMISED_PAYMENT = re.compile(r"\b(?:обещанн\w*|отложенн?\w*|доверительн\w*) плат[её]ж\w*\b", re.I)
@@ -56,13 +56,31 @@ def activation_catalogue(services: list[dict], question: str) -> dict:
     }
 
 
-def deactivation_catalogue(profile: dict, catalogue: list[dict], question: str) -> dict:
+def connected_services(profile: dict, catalogue: list[dict]) -> dict[int, dict]:
     connected = {service["id"]: service for service in catalogue if service.get("is_active") is True}
     billing = (profile.get("billing") or {}).get("services") or {}
     for service in (billing.get("service") or []) + (billing.get("ownTariffService") or []):
         service_id, name = service.get("id"), service.get("fullName")
         if type(service_id) is int and isinstance(name, str) and name.strip():
             connected.setdefault(service_id, {"id": service_id, "name": name})
+    return connected
+
+
+def connected_services_card(profile: dict, request: str) -> dict:
+    connected = connected_services(profile, available(profile))
+    rows = [{"label": service["name"], "value": "Подключено"} for service in connected.values()]
+    title = "Ваши подключённые услуги"
+    if re.search(r"\bпакет(?:ы|ов|ам|ами|ах)?\b", request, re.I):
+        title = "Подключённые пакеты и услуги"
+        if (profile.get("billing") or {}).get("resourcePack"):
+            rows.extend(resources_card(profile)["rows"])
+    if not rows:
+        return message("В профиле нет данных о подключённых услугах и пакетах.")
+    return {"type": "card", "title": title, "rows": rows}
+
+
+def deactivation_catalogue(profile: dict, catalogue: list[dict], question: str) -> dict:
+    connected = connected_services(profile, catalogue)
 
     offer = operator(question, 9, "Абонент хочет отключить одну из подключённых услуг.", ["Доступные услуги"], offer=True)
     if not connected:
@@ -71,9 +89,11 @@ def deactivation_catalogue(profile: dict, catalogue: list[dict], question: str) 
     rows, buttons = [], []
     for service in connected.values():
         button = service_button(service, "deactivate")
-        rows.append({"label": service["name"], "value": "Можно отключить" if button else "Через оператора"})
         if button:
+            rows.append({"label": service["name"], "value": "Можно отключить"})
             buttons.append(button)
+        else:
+            rows.append({"label": service["name"], "value": "Через оператора", "requires_operator": True})
     if len(buttons) < len(rows):
         buttons.append(offer)
     return {

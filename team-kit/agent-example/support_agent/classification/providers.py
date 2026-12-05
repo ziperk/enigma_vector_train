@@ -10,7 +10,7 @@ import httpx
 from .prompts import (
     CHAT_RESPONSE_FORMAT, CONTEXTUAL_CRITERIA, CONTEXTUAL_RESPONSE_FORMAT, CONTEXTUAL_RULES,
     CRITERIA, HISTORY_RULES, INTENTS, JEV_CHECKS, JEV_GOALS, JEV_QUESTIONS, RULES, TRUST_RULES,
-    Classification, ContextualClassification,
+    BatchClassification, Classification, ContextualClassification,
 )
 from ..dialogue.planning import ACCOUNT_TOPIC_IDS, READ_TOPIC_IDS, selected_read_topic
 from ..dialogue.state import READ_OFFERS, TOPIC_NAMES, choice_question
@@ -346,7 +346,7 @@ class ModelProvider:
                 history_rules += " Прежняя гипотеза агента: " + INTENTS[previous]
             criteria, schema, response_format = CONTEXTUAL_CRITERIA, ContextualClassification, CONTEXTUAL_RESPONSE_FORMAT
         else:
-            criteria, schema, response_format = CRITERIA, Classification, CHAT_RESPONSE_FORMAT
+            criteria, schema, response_format = CRITERIA, BatchClassification, CHAT_RESPONSE_FORMAT
         if self.source == "jev":
             criteria = {**criteria, **JEV_CHECKS}
             if conversational:

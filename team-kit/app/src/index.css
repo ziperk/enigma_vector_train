@@ -268,6 +268,8 @@ button { font-family: inherit; }
 .kv-row { display: flex; justify-content: space-between; gap: 16px; padding: 6px 0; border-top: 1px solid rgba(255,255,255,.07); }
 .kv-row span { color: var(--muted); }
 .kv-row b { color: #fff; text-align: right; }
+.service-disclosure { margin-top: 10px; border-top: 1px solid rgba(255,255,255,.07); }
+.service-disclosure summary { cursor: pointer; padding: 8px 0; font-weight: 600; }
 
 .sheet-backdrop { position: absolute; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: flex-end; z-index: 10; }
 .sheet { width: 100%; background: var(--card); border-radius: 20px 20px 0 0; padding: 20px 16px 22px; display: flex; flex-direction: column; gap: 10px; }
