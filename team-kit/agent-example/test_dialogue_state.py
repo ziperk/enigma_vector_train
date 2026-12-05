@@ -136,6 +136,12 @@ class DialogueStateTests(unittest.TestCase):
         event = self.turn([], "Не нужен", ("unclear", 0, "clarify"))
         self.assertNotEqual(event["type"], "handoff")
 
+    def test_operator_request_takes_priority_over_pending_question(self):
+        event = self.turn(self.blocking_question(), "Позови оператора", ("unclear", 0, "handoff"), act="unanswered")
+        self.assertEqual(event["type"], "handoff")
+        self.assertEqual(event["question"], "Позови оператора")
+        self.assertEqual(event["intent"], 0)
+
     def test_completed_clarification_is_not_reopened_by_vague_followup(self):
         history = self.blocking_question()
         resolved = self.turn(history, "Его украли", ("motif", 6, "self"), act="followup")

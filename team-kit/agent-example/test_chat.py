@@ -274,12 +274,18 @@ class ChatTests(unittest.TestCase):
 
     def test_valid_routes_skip_backup(self):
         self.enable_backup()
-        for topic, decision in [("off_topic", "handoff"), ("unclear", "clarify"),
-                                ("motif", "clarify"), ("motif", "handoff")]:
-            self.calls.clear()
-            self.route = (topic, 0, decision)
-            self.assertEqual(self.ask("Вопрос")["type"], "message")
-            self.assertEqual(self.calls, ["/v1/systemone"])
+        for topic, decision, event_type in [
+            ("off_topic", "handoff", "message"),
+            ("unclear", "clarify", "message"),
+            ("motif", "clarify", "message"),
+            ("motif", "handoff", "handoff"),
+            ("unclear", "handoff", "handoff"),
+        ]:
+            with self.subTest(topic=topic, decision=decision):
+                self.calls.clear()
+                self.route = (topic, 0, decision)
+                self.assertEqual(self.ask("Позови оператора")["type"], event_type)
+                self.assertEqual(self.calls, ["/v1/systemone"])
 
     def test_backup_service_permissions(self):
         self.enable_backup()
@@ -352,13 +358,44 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(self.read_events("Баланс", authorization=authorization), [LOGIN])
                 self.assertEqual(self.calls, [])
 
+    def test_handoff_forwards_a_redacted_post_to_the_stand(self):
+        requests = []
+
+        def respond(request):
+            requests.append(request)
+            self.assertEqual((request.method, str(request.url)), ("POST", "https://stand.test/handoff"))
+            self.assertEqual(request.headers["Authorization"], "Bearer subscriber-token")
+            self.assertNotIn("Origin", request.headers)
+            self.assertEqual(json.loads(request.content), {
+                "summary": "Абонент просит оператора.",
+                "question": "Телефон [номер скрыт], код [скрыто]",
+                "checked": ["Почта [скрыто]"],
+                "intent": "0",
+            })
+            return httpx.Response(200, json={"status": "queued", "ticket_id": "HD-00033"})
+
+        body = {"summary": "Абонент просит оператора.", "question": "Телефон +7 (900) 000-00-02, код 456789",
+                "checked": ["Почта test@example.org"], "intent": "0"}
+        with patch.object(self, "respond", side_effect=respond):
+            response = self.app.post("/chat/handoff", json=body)
+            self.assertEqual(response.status_code, 401)
+            self.assertEqual(requests, [])
+            response = self.app.post("/chat/handoff", json=body, headers={
+                "Authorization": "Bearer subscriber-token", "Origin": "http://localhost:3000",
+            })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "queued", "ticket_id": "HD-00033"})
+        self.assertEqual(len(requests), 1)
+
     def test_followup_about_number_from_history(self):
-        history = [{"role": "user", "content": "Проверьте номер 9000000002"}]
-        history.extend([{"role": "assistant", "content": "Что вы хотите проверить?"}] * 9)
-        with patch.dict(os.environ, CHAT_HISTORY_MAX_USER_MESSAGES="1"):
-            event = self.read_events("Какой по нему баланс?", history=history)[-1]
-        self.assertIn("только ваш счёт", event["text"])
-        self.assertEqual(self.calls, ["/v1/systemone"])
+        for phone in ("+7 (900) 000-00-02", "[номер скрыт]"):
+            with self.subTest(phone=phone), patch.dict(os.environ, CHAT_HISTORY_MAX_USER_MESSAGES="1"):
+                self.calls.clear()
+                history = [{"role": "user", "content": f"Проверьте номер {phone}"}]
+                history.extend([{"role": "assistant", "content": "Что вы хотите проверить?"}] * 9)
+                event = self.read_events("Какой по нему баланс?", history=history)[-1]
+                self.assertIn("только ваш счёт", event["text"])
+                self.assertEqual(self.calls, ["/v1/systemone"])
 
     def test_kb_search_uses_redacted_followup_context(self):
         self.route = ("motif", 10, "self")
@@ -597,6 +634,6 @@ class ChatTests(unittest.TestCase):
     def test_number_block_handoff_without_cancellation(self):
         self.route = ("motif", 6, "handoff")
         event = self.ask("Нужна помощь с блокировкой номера")
-        self.assertEqual(event["type"], "message")
-        self.assertEqual([button["kind"] for button in event["buttons"]], ["handoff"])
+        self.assertEqual(event["type"], "handoff")
+        self.assertEqual(event["intent"], 6)
         self.assertEqual(self.calls, ["/v1/systemone"])
