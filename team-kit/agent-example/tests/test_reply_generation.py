@@ -7,10 +7,10 @@ from unittest.mock import patch
 
 import httpx
 
-from support_agent.classification_prompt import model_context
-from support_agent.dialogue import BALANCE_OFFER, BLOCK_REASON, choice_question
-from support_agent.events import LOGIN
-from support_agent.replies import render_reply
+from support_agent.classification.prompts import model_context
+from support_agent.dialogue.state import BALANCE_OFFER, BLOCK_REASON, choice_question
+from support_agent.responses.events import LOGIN
+from support_agent.responses.generator import render_reply
 
 
 class ReplyTests(unittest.IsolatedAsyncioTestCase):
@@ -187,7 +187,7 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
         async def stalled(request):
             await asyncio.Event().wait()
 
-        with patch("support_agent.replies.WRITER_REQUEST_TIMEOUT", 0.02), self.assertLogs("uvicorn.error") as logs:
+        with patch("support_agent.responses.generator.WRITER_REQUEST_TIMEOUT", 0.02), self.assertLogs("uvicorn.error") as logs:
             self.assertEqual(await asyncio.wait_for(self.write(event, stalled), 1), event)
         self.assertIn("reason=timeout", logs.output[0])
         count = len(self.requests)

@@ -5,7 +5,7 @@ import unittest
 
 import httpx
 
-from support_agent.model_providers import LowConfidence, ModelProvider
+from support_agent.classification.providers import LowConfidence, ModelProvider
 
 
 def jev_answers(goal, decision, *, purpose="undisclosed", authority="ordinary", target="other"):

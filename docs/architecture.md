@@ -6,14 +6,16 @@
 
 | Задача | Код |
 | --- | --- |
-| Принять запрос и отправить события SSE | [main.py](../team-kit/agent-example/main.py) |
-| Обезличить контекст, задать классы 0–15 и проверить метки | [classification_prompt.py](../team-kit/agent-example/support_agent/classification_prompt.py) |
-| Обратиться к Jev или Chat Completions, прочитать ответ и оценки уверенности | [model_providers.py](../team-kit/agent-example/support_agent/model_providers.py) |
-| Выбрать модель и выделить время на фолбек в чате (`classify`), разметить корпус основной моделью (`classify_messages`) | [classifier.py](../team-kit/agent-example/classifier.py) |
-| Сохранить открытый вопрос, обработать поправку или выбрать предложенную тему | [dialogue.py](../team-kit/agent-example/support_agent/dialogue.py), [conversation.py](../team-kit/agent-example/support_agent/conversation.py) |
-| Провести реплику через классификацию и выбрать ответ, уточнение или передачу оператору | [chat.py](../team-kit/agent-example/support_agent/chat.py), [routing.py](../team-kit/agent-example/support_agent/routing.py) |
-| Сформулировать ответ по истории и проверить текст перед отправкой | [replies.py](../team-kit/agent-example/support_agent/replies.py) |
-| Прочитать данные стенда, применить правила диагностики, сформировать карточку профиля или справки | [stand.py](../team-kit/agent-example/support_agent/stand.py), [subscriber](../team-kit/agent-example/support_agent/subscriber/), [knowledge.py](../team-kit/agent-example/support_agent/knowledge.py) |
+| Принять запрос, проверить его схему и отправить события SSE | [api/app.py](../team-kit/agent-example/support_agent/api/app.py), [api/schemas.py](../team-kit/agent-example/support_agent/api/schemas.py) |
+| Обезличить контекст, задать классы 0–15 и проверить метки | [classification/prompts.py](../team-kit/agent-example/support_agent/classification/prompts.py), [input_guard.py](../team-kit/agent-example/support_agent/input_guard.py) |
+| Обратиться к Jev или Chat Completions, прочитать ответ и оценки уверенности | [classification/providers.py](../team-kit/agent-example/support_agent/classification/providers.py) |
+| Выбрать модель и выделить время на фолбек в чате (`classify`), разметить корпус основной моделью (`classify_messages`) | [classification/classifier.py](../team-kit/agent-example/support_agent/classification/classifier.py) |
+| Сохранить открытый вопрос, обработать поправку или выбрать предложенную тему | [dialogue/state.py](../team-kit/agent-example/support_agent/dialogue/state.py), [dialogue/planning.py](../team-kit/agent-example/support_agent/dialogue/planning.py) |
+| Провести реплику через классификацию и выбрать ответ, уточнение или передачу оператору | [dialogue/chat.py](../team-kit/agent-example/support_agent/dialogue/chat.py), [dialogue/routing.py](../team-kit/agent-example/support_agent/dialogue/routing.py) |
+| Сформулировать и проверить ответ, упаковать его в событие чата | [responses/generator.py](../team-kit/agent-example/support_agent/responses/generator.py), [responses/events.py](../team-kit/agent-example/support_agent/responses/events.py) |
+| Вызвать API стенда для чтения профиля, поиска справки или передачи оператору | [stand.py](../team-kit/agent-example/support_agent/stand.py) |
+| Применить правила диагностики и сформировать карточку профиля | [subscriber/](../team-kit/agent-example/support_agent/subscriber/) |
+| Проверить статьи, подготовить ответ по базе знаний и хранить локальный индекс | [knowledge/articles.py](../team-kit/agent-example/support_agent/knowledge/articles.py), [knowledge/index.py](../team-kit/agent-example/support_agent/knowledge/index.py) |
 | Записать CSV и сверить прогнозы по ID с контрольной разметкой | [run_classifier.py](../evals/run_classifier.py), [команды запуска](evaluation.md#запуск-из-корня-репозитория) |
 
 ## Диаграмма технических компонентов

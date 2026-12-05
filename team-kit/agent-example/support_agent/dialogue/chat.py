@@ -6,24 +6,23 @@ from contextlib import aclosing
 import httpx
 from starlette.background import BackgroundTasks
 
-from classifier import ClassificationUnavailable, classify
-
-from .classification_prompt import Classification, model_context
-from .conversation import choose_topic, resolve_turn, selected_read_topic
-from .dialogue import READ_OFFERS, TOPIC_NAMES, TOPIC_QUESTIONS
-from .events import RETRY_LATER, CLARIFY, LOGIN, avoid_repeat, clarification
-from .input_guard import SubscriberMessage, bearer_token, redact_chat_text
-from .kb_index import KnowledgeIndex
-from .knowledge import explicit_places
-from .replies import render_reply
-from .response_text import prepare_card
+from ..classification.classifier import ClassificationUnavailable, classify
+from ..classification.prompts import Classification, model_context
+from ..input_guard import SubscriberMessage, bearer_token, redact_chat_text
+from ..knowledge.articles import explicit_places
+from ..knowledge.index import KnowledgeIndex
+from ..responses.events import RETRY_LATER, CLARIFY, LOGIN, avoid_repeat, clarification
+from ..responses.generator import render_reply
+from ..responses.text import prepare_card
+from ..stand import lookup, lookup_status
+from ..subscriber.operations import LAST_PAYMENT_REQUEST, SHORT_CHARGE
+from ..subscriber.services import requests_promised_payment
+from .planning import choose_topic, resolve_turn, selected_read_topic
 from .routing import (
     ACTIVATION_CATALOGUE, DEACTIVATION_CATALOGUE, charge_period, direct_reply, known_boundary,
     refers_to_phone, requests_number_retirement,
 )
-from .stand import lookup, lookup_status
-from .subscriber.operations import LAST_PAYMENT_REQUEST, SHORT_CHARGE
-from .subscriber.services import requests_promised_payment
+from .state import READ_OFFERS, TOPIC_NAMES, TOPIC_QUESTIONS
 
 
 def ask_for_request(state: dict | None) -> dict:

@@ -2,7 +2,7 @@
 
 import re
 
-from .dialogue import BALANCE_OFFER, CHARGE_TERMS_OFFER, TARIFF_OFFER
+from ..dialogue.state import BALANCE_OFFER, CHARGE_TERMS_OFFER, TARIFF_OFFER
 
 
 CARD_FOLLOWUPS = {

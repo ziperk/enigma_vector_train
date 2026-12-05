@@ -2,10 +2,10 @@
 
 import re
 
-from .classification_prompt import Classification, last_user_message
-from .dialogue import BLOCK_DETAILS, BLOCK_OPTIONS, BLOCK_REASON, CALLS, NO_NUMBER, OPERATOR_OFFER, TOPIC_QUESTIONS
-from .events import CLARIFY, clarification, message, operator
-from .input_guard import HIDDEN_PHONE, PHONE
+from ..classification.prompts import Classification, last_user_message
+from .state import BLOCK_DETAILS, BLOCK_OPTIONS, BLOCK_REASON, CALLS, NO_NUMBER, OPERATOR_OFFER, TOPIC_QUESTIONS
+from ..responses.events import CLARIFY, clarification, message, operator
+from ..input_guard import HIDDEN_PHONE, PHONE
 
 
 PREVIOUS_NUMBER = re.compile(r"\b(?:этот|этого|этом|тот же|того же|по нему|на нём)\b", re.I)

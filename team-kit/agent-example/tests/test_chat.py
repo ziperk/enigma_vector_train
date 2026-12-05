@@ -11,17 +11,17 @@ from fastapi.testclient import TestClient
 
 import main
 from support_agent import stand
-from support_agent.events import RETRY_LATER, CLARIFY, LOGIN, PROFILE_ERROR
-from support_agent.replies import render_reply
+from support_agent.responses.events import RETRY_LATER, CLARIFY, LOGIN, PROFILE_ERROR
+from support_agent.responses.generator import render_reply
 from support_agent.subscriber.operations import LAST_PAYMENT_REQUEST
 
-from test_jev_fixtures import focus_response, jev_choices
+from tests.jev_fixtures import focus_response, jev_choices
 
 
 class ChatTests(unittest.TestCase):
     def setUp(self):
         # Эти тесты проверяют маршрут и повторы классификации отдельно от формулировки.
-        self.writer = self.enterContext(patch("support_agent.chat.render_reply",
+        self.writer = self.enterContext(patch("support_agent.dialogue.chat.render_reply",
                                               side_effect=lambda client, event, context: event))
         self.calls = []
         self.provider_failures = {}
@@ -167,7 +167,7 @@ class ChatTests(unittest.TestCase):
 
             self.calls.clear()
             with self.subTest(winner=winner), patch.object(self, "respond_with_failures", delayed), \
-                    patch("classifier.FALLBACK_DELAY", 0.02):
+                    patch("support_agent.classification.classifier.FALLBACK_DELAY", 0.02):
                 events = self.read_events("У меня не работает мобильный интернет", history=[])
                 self.assertEqual(self.calls, ["/v1/systemone", "/v1/chat/completions", "/profile"])
                 self.assertEqual(cancelled, ["backup" if winner == "jev" else "jev"])
@@ -191,7 +191,7 @@ class ChatTests(unittest.TestCase):
     def test_primary_recovers_on_third_retry(self):
         self.enable_backup()
         self.provider_failures["/v1/systemone"] = [503, 429, 502]
-        with patch("classifier.CHAT_RETRY_DELAY", 0):
+        with patch("support_agent.classification.classifier.CHAT_RETRY_DELAY", 0):
             self.assertEqual(self.ask("Баланс")["title"], "Ваш счёт")
         self.assertEqual(self.calls, ["/v1/systemone"] * 4 + ["/profile"])
 
@@ -199,7 +199,7 @@ class ChatTests(unittest.TestCase):
         self.enable_backup()
         self.provider_failures["/v1/systemone"] = [503] * 5
         self.provider_failures["/v1/chat/completions"] = [httpx.ConnectError("unavailable")]
-        with patch("classifier.CHAT_RETRY_DELAY", 0):
+        with patch("support_agent.classification.classifier.CHAT_RETRY_DELAY", 0):
             self.assertEqual(self.ask("Баланс")["title"], "Ваш счёт")
         self.assertEqual(self.calls, ["/v1/systemone"] * 4 + ["/v1/chat/completions"] * 2 + ["/profile"])
 
@@ -207,7 +207,7 @@ class ChatTests(unittest.TestCase):
         self.enable_backup()
         self.provider_failures["/v1/systemone"] = [401]
         self.provider_failures["/v1/chat/completions"] = [503] * 5
-        with patch("classifier.CHAT_RETRY_DELAY", 0):
+        with patch("support_agent.classification.classifier.CHAT_RETRY_DELAY", 0):
             self.assertEqual(self.ask("Баланс"), RETRY_LATER)
         self.assertEqual(self.calls, ["/v1/systemone"] + ["/v1/chat/completions"] * 4)
 
@@ -215,7 +215,7 @@ class ChatTests(unittest.TestCase):
         path = "/v1/chat/completions"
         self.provider_failures[path] = [httpx.ConnectTimeout("connect"), *[httpx.ConnectError("unavailable")] * 5]
         history = [{"role": "assistant", "content": "Какой остаток проверить?", "dialogue_state": {"active_intent": 13}}]
-        with patch.dict(os.environ, LLM_MODEL="gpt-5.4-mini"), patch("classifier.CHAT_RETRY_DELAY", 0):
+        with patch.dict(os.environ, LLM_MODEL="gpt-5.4-mini"), patch("support_agent.classification.classifier.CHAT_RETRY_DELAY", 0):
             event = self.read_events("Минуты", history=history)[-1]
         self.assertEqual(self.calls, [path] * 4)
         self.assertEqual(event["dialogue_state"], {"active_intent": 13})
@@ -519,7 +519,7 @@ class ChatTests(unittest.TestCase):
             return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
                 "message": {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)}}]})
 
-        with patch("support_agent.chat.render_reply", render_reply), patch.object(self, "respond_with_failures", respond), \
+        with patch("support_agent.dialogue.chat.render_reply", render_reply), patch.object(self, "respond_with_failures", respond), \
                 patch.dict(os.environ, RESPONSE_LLM_BASE_URL="https://writer.test/v1",
                            RESPONSE_LLM_MODEL="writer", RESPONSE_LLM_API_KEY="writer-key"):
             for question, route, kind, answer in [

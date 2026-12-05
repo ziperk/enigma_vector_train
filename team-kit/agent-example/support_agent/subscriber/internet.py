@@ -1,7 +1,7 @@
 """Диагностика мобильного интернета по профилю абонента."""
 from decimal import Decimal, ROUND_CEILING
 
-from ..events import message, operator
+from ..responses.events import message, operator
 from .account import balance, charge_date, number, rubles
 from .services import available, service_button
 

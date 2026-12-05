@@ -3,7 +3,7 @@
 import unittest
 from unittest.mock import patch
 
-from support_agent.kb_index import KnowledgeIndex
+from support_agent.knowledge.index import KnowledgeIndex
 
 
 class KnowledgeIndexTests(unittest.TestCase):
@@ -39,13 +39,13 @@ class KnowledgeIndexTests(unittest.TestCase):
 
     def test_eviction_and_expiration_apply_even_to_exact_queries(self):
         index = KnowledgeIndex(capacity=1, ttl=20)
-        with patch("support_agent.kb_index.monotonic", return_value=100):
+        with patch("support_agent.knowledge.index.monotonic", return_value=100):
             index.store("old", 10, self.query, [self.china])
             index.store("new", 10, self.query, [self.turkey])
             self.assertEqual(index.search("old", 10, self.query), [])
-        with patch("support_agent.kb_index.monotonic", return_value=119):
+        with patch("support_agent.knowledge.index.monotonic", return_value=119):
             self.assertEqual(index.search("new", 10, self.query), [self.turkey])
-        with patch("support_agent.kb_index.monotonic", return_value=120):
+        with patch("support_agent.knowledge.index.monotonic", return_value=120):
             self.assertEqual(index.search("new", 10, self.query), [])
 
     def test_invalidate_removes_only_the_revoked_session(self):

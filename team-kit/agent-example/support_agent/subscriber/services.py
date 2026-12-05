@@ -1,7 +1,7 @@
 """Доступность услуг и кнопки подтверждения для приложения."""
 import re
 
-from ..events import ACTIVATION_LIST_TITLE, DEACTIVATION_LIST_TITLE, message, operator
+from ..responses.events import ACTIVATION_LIST_TITLE, DEACTIVATION_LIST_TITLE, message, operator
 from .account import number, rubles
 
 

@@ -35,7 +35,7 @@ def read_records(path):
 
 
 def routes_for(variants):
-    from support_agent.model_providers import ModelProvider, fallback_provider, primary_provider
+    from support_agent.classification.providers import ModelProvider, fallback_provider, primary_provider
 
     routes = {}
     if "deepseek" in variants:
@@ -57,7 +57,7 @@ def routes_for(variants):
 
 async def measure(context, providers, budget=None):
     import httpx
-    import classifier
+    from support_agent.classification import classifier
 
     primary, fallback = providers
     attempts = []
@@ -110,9 +110,10 @@ async def collect(contexts, routes, repeats, seed, output, budget=None):
 
 def run(args):
     from dotenv import load_dotenv
-    from classifier import MODEL_REQUEST_TIMEOUT, FALLBACK_DELAY, _min_confidence
-    from main import ChatIn
-    from support_agent.classification_prompt import history_user_limit, model_context
+
+    from support_agent.api.schemas import ChatIn
+    from support_agent.classification.classifier import FALLBACK_DELAY, MODEL_REQUEST_TIMEOUT, _min_confidence
+    from support_agent.classification.prompts import history_user_limit, model_context
 
     load_dotenv(ROOT / "team-kit/.env")
     variants = VARIANTS if args.variant == "both" else (args.variant,)

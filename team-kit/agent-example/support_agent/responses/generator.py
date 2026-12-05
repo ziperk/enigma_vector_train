@@ -9,12 +9,12 @@ from time import monotonic
 
 import httpx
 
-from .classification_prompt import NUMBERS
-from .dialogue import TOPIC_NAMES
+from ..classification.prompts import NUMBERS
+from ..dialogue.state import TOPIC_NAMES
 from .events import LOGIN
-from .input_guard import HIDDEN, has_control_text, redact_chat_text
-from .kb_index import search_terms
-from .model_providers import ModelProvider, fallback_provider, primary_provider
+from ..input_guard import HIDDEN, has_control_text, redact_chat_text
+from ..knowledge.index import search_terms
+from ..classification.providers import ModelProvider, fallback_provider, primary_provider
 from .profile_wording import FIELDS, fill_profile_marker, profile_markers
 
 

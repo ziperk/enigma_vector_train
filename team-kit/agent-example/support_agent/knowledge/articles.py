@@ -3,10 +3,10 @@ import re
 from html import unescape
 from math import log
 
-from .dialogue import KB_DETAILS, OPERATOR_OFFER, TOPIC_QUESTIONS
-from .events import clarification, operator
-from .input_guard import has_control_text
-from .kb_index import search_terms
+from ..dialogue.state import KB_DETAILS, OPERATOR_OFFER, TOPIC_QUESTIONS
+from ..responses.events import clarification, operator
+from ..input_guard import has_control_text
+from .index import search_terms
 
 
 KB_TOPICS = {
