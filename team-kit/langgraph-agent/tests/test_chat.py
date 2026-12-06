@@ -76,6 +76,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         if path == "/handoff":
             self.assertEqual(method, "POST")
             self.assertNotIn("subscriber-token", request.content.decode())
+            self.handoff_payload = json.loads(request.content)
             return httpx.Response(200, json={"ticket_id": "test-ticket"})
         self.assertEqual(path, "/kb/search")
         self.assertEqual(method, "GET")
@@ -161,13 +162,8 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
                 events = await self.chat("Почему у меня не работает мобильный интернет?")
                 expected = f"{query} Белые списки" if restriction else query
                 self.assertEqual(self.kb_queries, [expected])
-                cards = [event for event in events if event.get("title") == "Белые списки: доступные сервисы"]
-                self.assertEqual(len(cards), 1 if restriction else 0)
-                if restriction:
-                    self.assertEqual(events[-2]["rows"][0]["label"], "Баланс")
-                    self.assertTrue(all(button["kind"] == "link" for button in cards[0]["buttons"]))
-                    self.assertIn("https://2gis.ru/", [button["url"] for button in cards[0]["buttons"]])
-                    self.assertEqual(cards[0]["buttons"][-1]["url"], "https://whitelist.motivtelecom.ru/")
+                self.assertEqual([event for event in events if event["type"] == "card"], [events[-1]])
+                self.assertEqual(events[-1]["rows"][0]["label"], "Баланс")
 
     async def test_failed_kb_still_allows_profile_answer(self):
         self.kb_status = 503
@@ -216,13 +212,13 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         events = await self.chat()
         self.assertNotIn("follow_up", events[-1])
 
-    async def test_clarification_can_show_white_list_without_knowledge_search(self):
+    async def test_clarification_does_not_read_profile_or_append_white_list(self):
         self.initial = {"action": "ask", "text": "В какой стране вы будете пользоваться связью?"}
         self.profile["regional_restriction"] = True
         events = await self.chat("Будет ли у меня роуминг?")
-        self.assertEqual(self.calls, [("POST", "/v1/systemone"), ("POST", "/chat/completions"), ("GET", "/profile")])
-        self.assertEqual(events[-2]["text"], self.initial["text"])
-        self.assertEqual(events[-1]["title"], "Белые списки: доступные сервисы")
+        self.assertEqual(self.calls, [("POST", "/v1/systemone"), ("POST", "/chat/completions")])
+        self.assertEqual([event for event in events if event["type"] != "status"],
+                         [{"type": "message", "text": self.initial["text"], "buttons": []}])
 
     async def test_service_button_requires_permission_from_profile(self):
         self.final = {"action": "offer_service", "service_id": 1740, "operation": "activate"}
@@ -241,6 +237,22 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
                                           headers={"Authorization": "Bearer subscriber-token"})
         self.assertEqual(response.json(), {"ticket_id": "test-ticket"})
         self.assertEqual(self.calls[-1], ("POST", "/handoff"))
+
+    async def test_handoff_includes_recent_redacted_turns_in_summary(self):
+        response = await self.client.post("/chat/handoff", headers={"Authorization": "Bearer subscriber-token"}, json={
+            "summary": "Абонент просит проверить списание.",
+            "history": [
+                {"role": "user", "content": "Старый вопрос. " * 400},
+                {"role": "assistant", "content": "Какую услугу проверить?"},
+                {"role": "user", "content": "Мелодия. Код 123456."},
+            ],
+        })
+        self.assertEqual(response.status_code, 200)
+        summary = self.handoff_payload["summary"]
+        self.assertNotIn("history", self.handoff_payload)
+        self.assertIn("Ассистент: Какую услугу проверить?\nАбонент: Мелодия. Код [скрыто].", summary)
+        self.assertNotIn("Старый вопрос", summary)
+        self.assertLessEqual(len(summary), 4000)
 
     async def test_unknown_fact_reference_cannot_create_a_card(self):
         self.final = {"action": "answer", "text": "У вас 200 ₽.", "fact_ids": ["unknown"]}

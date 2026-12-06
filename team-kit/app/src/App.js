@@ -94,7 +94,8 @@ export default function App() {
           {authed && (
             <div style={{ display: screen === 'chat' ? 'contents' : 'none' }}>
               <ChatScreen key={getSession()?.msisdn} active={screen === 'chat'} seed={seed} onConsumeSeed={() => setSeed(null)}
-                onBack={() => setScreen(prev)} onProfileChanged={loadProfile} />
+                onBack={() => setScreen(prev)} onProfileChanged={loadProfile}
+                regionalRestriction={profile?.regional_restriction === true} />
             </div>
           )}
           {topUp && <TopUpSheet onClose={() => setTopUp(false)} onDone={loadProfile} />}

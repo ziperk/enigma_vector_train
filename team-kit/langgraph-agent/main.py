@@ -39,6 +39,7 @@ class HandoffIn(BaseModel):
     question: str = Field(default="", max_length=2000)
     checked: list[Annotated[str, Field(max_length=150)]] = Field(default_factory=list, max_length=15)
     intent: str = Field(default="0", max_length=30)
+    history: list[Turn] = Field(default_factory=list, max_length=16)
 
 
 class ProfileRefreshIn(BaseModel):
@@ -97,6 +98,27 @@ async def refresh_profile(body: ProfileRefreshIn, request: Request, authorizatio
     return {"ok": True}
 
 
+def handoff_summary(summary: str, history: list[Turn], token: str) -> str:
+    summary = redact(summary, token) or "Абонент просит помощи оператора."
+    heading = "\n\nПоследние реплики:\n"
+    recent = []
+    remaining = 4000 - min(1200, len(summary)) - len(heading)
+    for turn in reversed(history):
+        if not (content := redact(turn.content, token)):
+            continue
+        role = "Абонент" if turn.role == "user" else "Ассистент"
+        line = f"{role}: {content}"
+        if len(line) > remaining:
+            if not recent:
+                recent.append(line[:remaining - 1].rstrip() + "…")
+            break
+        recent.append(line)
+        remaining -= len(line) + 1
+    if not recent:
+        return summary[:4000]
+    return summary[:1200] + heading + "\n".join(reversed(recent))
+
+
 @app.post("/chat/handoff")
 async def handoff(body: HandoffIn, request: Request, authorization: str = Header("")):
     token = bearer(authorization)
@@ -106,7 +128,7 @@ async def handoff(body: HandoffIn, request: Request, authorization: str = Header
     if not url:
         raise HTTPException(503, "Стенд не настроен.")
     payload = {
-        "summary": redact(body.summary, token) or "Абонент просит помощи оператора.",
+        "summary": handoff_summary(body.summary, body.history, token),
         "question": redact(body.question, token),
         "checked": [redact(item, token) for item in body.checked],
         "intent": body.intent if body.intent.isascii() and body.intent.isdecimal() else "0",

@@ -24,14 +24,6 @@ LOGIN = {"type": "error", "text": "Войдите в приложение зан
 UNAVAILABLE = {"type": "error", "text": "Сейчас не удаётся обработать запрос. Попробуйте ещё раз чуть позже."}
 ASK_AGAIN = "Уточните, пожалуйста, какой результат вы хотите получить по услугам МОТИВ."
 NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
-WHITE_LIST_SERVICES = (
-    ("Сайт МОТИВ", "https://motivtelecom.ru/"),
-    ("МОТИВ.PAY", "https://motivpay.ru/"),
-    ("Яндекс Go", "https://taxi.yandex.ru/ru_ru/"),
-    ("2ГИС", "https://2gis.ru/"),
-    ("Ozon", "https://www.ozon.ru/"),
-    ("Полный список МОТИВ", "https://whitelist.motivtelecom.ru/"),
-)
 CONNECTED_REQUEST = re.compile(
     r"какие\s+(?:(?:у меня|сейчас|щас|теперь)\s+){0,3}"
     r"(?:подключен[ыа]|подключ[её]нные|активны|активные)\s+услуги(?:\s+\d{1,3})?",
@@ -52,7 +44,6 @@ class Turn(TypedDict, total=False):
     sources: dict | None
     knowledge_cached: bool
     refresh_knowledge: bool
-    direct_reply: dict
     event: dict
 
 
@@ -99,7 +90,7 @@ async def route_request(state: Turn, runtime: Runtime[Dependencies]) -> dict:
     if result is None:
         return {"event": UNAVAILABLE}
     if result.action != "get_profile":
-        return {"direct_reply": message(reply_text(result.text, deps.token) or ASK_AGAIN)}
+        return {"event": message(reply_text(result.text, deps.token) or ASK_AGAIN)}
     query = plain_text(result.query, 300, deps.token) or plain_text(state["dialogue"]["message"], 300, deps.token)
     return {"query": query or "услуги связи МОТИВ", "use_tariff": result.use_tariff,
             "use_regional_restriction": result.use_regional_restriction}
@@ -112,10 +103,7 @@ async def lookup_profile(state: Turn, runtime: Runtime[Dependencies]) -> dict:
         profile = await deps.cache.profile(deps.client, deps.settings.stand_url, deps.authorization, deps.token)
     except LoginRequired:
         return {"event": LOGIN}
-    update = {"profile": profile}
-    if "direct_reply" in state:
-        update["event"] = state["direct_reply"]
-    return update
+    return {"profile": profile}
 
 
 async def lookup_knowledge(state: Turn, runtime: Runtime[Dependencies]) -> dict:
@@ -290,25 +278,11 @@ async def run(message_text: str, history: list[dict], deps: Dependencies) -> Asy
                     for turn in history[-16:] if (content := history_text(turn, deps.token))],
     }
     events = graph.astream({"dialogue": dialogue}, context=deps, stream_mode=["custom", "updates"])
-    regional_restriction = False
     async with aclosing(events):
         async for mode, value in events:
             if mode == "custom":
                 yield value
             else:
                 for update in value.values():
-                    if not update:
-                        continue
-                    if "profile" in update:
-                        profile = update["profile"]
-                        regional_restriction = profile is not None and profile.regional_restriction is True
-                    if "event" in update:
+                    if update and "event" in update:
                         yield update["event"]
-                        if regional_restriction and update["event"] != LOGIN:
-                            yield {
-                                "type": "card",
-                                "title": "Белые списки: доступные сервисы",
-                                "text": "В вашем профиле действуют ограничения мобильного интернета.",
-                                "buttons": [{"kind": "link", "label": label, "url": url}
-                                            for label, url in WHITE_LIST_SERVICES],
-                            }

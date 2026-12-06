@@ -11,6 +11,20 @@ import TopUpSheet from '../components/TopUpSheet';
 const SUGGESTED = ['Не работает интернет', 'Почему списались деньги?', 'Сколько у меня осталось ГБ?'];
 const MAX_MESSAGE_LENGTH = 4000;
 const HANDOFF_UNCONFIRMED = 'Подтверждение от оператора пока не получено. Обращение могло быть зарегистрировано.';
+const WHITE_LIST_TITLE = 'Белые списки: доступные сервисы';
+const WHITE_LIST_NOTICE = {
+  role: 'assistant',
+  system: true,
+  card: { title: WHITE_LIST_TITLE, text: 'В вашем профиле действуют ограничения мобильного интернета.' },
+  buttons: [
+    ['Сайт МОТИВ', 'https://motivtelecom.ru/'],
+    ['МОТИВ.PAY', 'https://motivpay.ru/'],
+    ['Яндекс Go', 'https://taxi.yandex.ru/ru_ru/'],
+    ['2ГИС', 'https://2gis.ru/'],
+    ['Ozon', 'https://www.ozon.ru/'],
+    ['Полный список МОТИВ', 'https://whitelist.motivtelecom.ru/'],
+  ].map(([label, url]) => ({ kind: 'link', label, url })),
+};
 const now = () => new Date().toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
 let seq = 0;
 const nid = () => `${Date.now()}-${seq++}`;
@@ -35,8 +49,11 @@ function assistantReply(event) {
   }
 }
 
-export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProfileChanged }) {
-  const [chat, setChat] = useState(() => loadChat() ?? emptyChat());
+export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProfileChanged, regionalRestriction }) {
+  const [chat, setChat] = useState(() => {
+    const saved = loadChat() ?? emptyChat();
+    return { ...saved, messages: saved.messages.filter((item) => item.card?.title !== WHITE_LIST_TITLE) };
+  });
   const { messages, persona, usedActions } = chat;
   const actionsRef = useRef(new Set(usedActions));
   const [input, setInput] = useState('');
@@ -84,7 +101,12 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
     }
     const question = ev.question || fallbackQuestion || [...chatRef.current.messages].reverse().find((m) => m.role === 'user')?.text || '';
     try {
-      const r = await handoff({ summary: ev.summary, question, checked: ev.checked, intent: ev.intent }, signal);
+      const history = buildRequestHistory(chatRef.current.messages, chatSecrets(), { forHandoff: true });
+      if (fallbackQuestion && (history.at(-1)?.role !== 'user' || history.at(-1)?.content !== fallbackQuestion)) {
+        history.push({ role: 'user', content: fallbackQuestion });
+      }
+      const r = await handoff({ summary: ev.summary, question, checked: ev.checked, intent: ev.intent,
+        history: history.slice(-16) }, signal);
       if (signal.aborted) return;
       if (!r?.ticket_id) {
         push({ role: 'assistant', error: true, text: HANDOFF_UNCONFIRMED });
@@ -243,6 +265,9 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
       </div>
 
       <div className="screen-body chat-body">
+        {regionalRestriction && (
+          <ChatMessage message={WHITE_LIST_NOTICE} busy={busy} usedActions={usedActions} onButton={onButton} />
+        )}
         {messages.length === 0 && !waiting && (
           <div className="chat-empty">
             <div className="chat-empty-ic"><IconBot /></div>

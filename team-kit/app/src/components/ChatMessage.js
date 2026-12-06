@@ -102,7 +102,7 @@ export default function ChatMessage({ message: m, busy, usedActions, copied, onB
             {renderButtons(buttons.filter((button) => button.kind === 'handoff'))}
           </details>
         )}
-        <span className="t">{m.time}</span>
+        {m.time && <span className="t">{m.time}</span>}
       </div>
       {!isUser && !m.system && (
         <div className="msg-actions">

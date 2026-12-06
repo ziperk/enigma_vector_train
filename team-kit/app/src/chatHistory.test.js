@@ -72,6 +72,22 @@ test('a card follow-up appears after the facts and stays in the conversation', a
   expect(runAgent.mock.calls[1][0].history.at(-1).content).toBe(`Ваш тариф\nАбонплата: 313,00 ₽\n${followUp}`);
 });
 
+test('regional restrictions appear once at the top and stay out of agent history', async () => {
+  stand.getProfile.mockResolvedValue({ regional_restriction: true });
+  await act(async () => window.dispatchEvent(new Event('focus')));
+  const notices = () => [...document.querySelectorAll('.kv-title')]
+    .filter((node) => node.textContent === 'Белые списки: доступные сервисы');
+  expect(notices()).toHaveLength(1);
+  expect(document.querySelector('.chat-body .kv-title')).toBe(notices()[0]);
+  runAgent.mockReturnValueOnce([{ type: 'message', text: 'Чем могу помочь?' }]);
+  await click(question);
+  expect(notices()).toHaveLength(1);
+  expect(runAgent.mock.calls[0][0].history).toEqual([]);
+  await click('Назад');
+  await click('Чат с ассистентом');
+  expect(notices()).toHaveLength(1);
+});
+
 test('a mixed card keeps sources collapsed and sends only the answer, facts and follow-up in history', async () => {
   const followUp = 'Скорость низкая во всех приложениях или только в некоторых?';
   const source = { label: 'Настройка доступа', value: 'Содержимое статьи из базы знаний' };

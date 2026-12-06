@@ -191,7 +191,7 @@ export async function confirmService(queryId, code) {
   if (result.ok === true) await notifyProfileUpdate('service_confirmed', queryId);
   return result;
 }
-export const handoff = async ({ summary, question, checked, intent }, signal) => {
+export const handoff = async ({ summary, question, checked, intent, history }, signal) => {
   const secrets = chatSecrets();
   const redact = (value) => typeof value === 'string' ? redactChatText(value, secrets).trim() : '';
   const safeQuestion = redact(question);
@@ -202,6 +202,7 @@ export const handoff = async ({ summary, question, checked, intent }, signal) =>
       question: Array.from(safeQuestion || safeSummary).slice(0, 2000).join(''),
       checked: Array.isArray(checked) ? checked.map(redact).filter(Boolean) : [],
       intent: String(intent ?? 0),
+      ...(CHAT_URL && history?.length ? { history } : {}),
     } });
   } catch (error) {
     if (error instanceof StandError && error.status === 422) {
