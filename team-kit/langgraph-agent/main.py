@@ -15,7 +15,7 @@ from cache import StandCache
 from privacy import bearer, redact
 from settings import Settings
 from stand import LoginRequired
-from workflow import LOGIN, Dependencies, run
+from workflow import LOGIN, Dependencies, is_guard_notice, run
 
 
 class Turn(BaseModel):
@@ -104,7 +104,7 @@ def handoff_summary(summary: str, history: list[Turn], token: str) -> str:
     recent = []
     remaining = 4000 - min(1200, len(summary)) - len(heading)
     for turn in reversed(history):
-        if not (content := redact(turn.content, token)):
+        if is_guard_notice(turn.role, turn.content) or not (content := redact(turn.content, token)):
             continue
         role = "Абонент" if turn.role == "user" else "Ассистент"
         line = f"{role}: {content}"

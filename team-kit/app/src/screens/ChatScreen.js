@@ -34,6 +34,7 @@ const emptyChat = () => ({ messages: [], persona: 'assistant', usedActions: [] }
 function assistantReply(event) {
   const { type, text, buttons, classification, dialogue_state, diagnosis_ref } = event;
   const reply = { role: 'assistant', dialogue_state, diagnosis_ref };
+  if (event.transient === true) reply.transient = true;
   switch (type) {
     case 'message':
       return { ...reply, text, buttons, classification };

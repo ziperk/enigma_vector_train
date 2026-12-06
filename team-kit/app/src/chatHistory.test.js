@@ -72,6 +72,38 @@ test('a card follow-up appears after the facts and stays in the conversation', a
   expect(runAgent.mock.calls[1][0].history.at(-1).content).toBe(`Ваш тариф\nАбонплата: 313,00 ₽\n${followUp}`);
 });
 
+test.each(['message', 'error'])('shows a temporary %s without saving it or sending it back to the agent', async (type) => {
+  const notice = 'Временное уведомление проверки';
+  const followUp = 'Пробовали перезагрузить телефон?';
+  runAgent.mockReturnValueOnce([{
+    type: 'message', text: followUp, buttons: [{ kind: 'reply', label: 'Да' }],
+  }]);
+  await click(question);
+  runAgent.mockReturnValueOnce([{ type, text: notice, transient: true }]);
+  await click('Да');
+  expect(document.body.textContent).toContain(notice);
+  expect(sessionStorage.getItem('motiv_chat_history')).not.toContain(notice);
+
+  runAgent.mockReturnValueOnce([{ type: 'message', text: 'Продолжим проверку.' }]);
+  await click('Да');
+  expect(runAgent.mock.calls[2][0].history).toEqual([
+    { role: 'user', content: question },
+    { role: 'assistant', content: followUp },
+    { role: 'user', content: 'Да' },
+  ]);
+});
+
+test('drops old guard notices from saved history and keeps user messages with the same text', () => {
+  const text = 'Не удалось проверить обращение. Попробуйте отправить его ещё раз.';
+  const user = { role: 'user', text };
+  const assistant = { role: 'assistant', text, error: true, agentReply: true };
+  sessionStorage.setItem('motiv_chat_history', JSON.stringify({
+    subscriber: '9000000001', messages: [user, assistant],
+  }));
+  expect(stand.loadChat().messages).toEqual([user]);
+  expect(buildRequestHistory([user, assistant], [], { forHandoff: true })).toEqual([{ role: 'user', content: text }]);
+});
+
 test('regional restrictions appear once at the top and stay out of agent history', async () => {
   stand.getProfile.mockResolvedValue({ regional_restriction: true });
   await act(async () => window.dispatchEvent(new Event('focus')));

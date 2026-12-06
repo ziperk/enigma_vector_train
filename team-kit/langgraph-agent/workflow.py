@@ -23,6 +23,8 @@ logger = logging.getLogger("uvicorn.error")
 LOGIN = {"type": "error", "text": "Войдите в приложение заново."}
 UNAVAILABLE = {"type": "error", "text": "Сейчас не удаётся обработать запрос. Попробуйте ещё раз чуть позже."}
 ASK_AGAIN = "Уточните, пожалуйста, какой результат вы хотите получить по услугам МОТИВ."
+GUARD_REPHRASE = "Сформулируйте, пожалуйста, свой вопрос по услугам МОТИВ отдельным сообщением."
+GUARD_UNAVAILABLE = "Не удалось проверить обращение. Попробуйте отправить его ещё раз."
 NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 CONNECTED_REQUEST = re.compile(
     r"какие\s+(?:(?:у меня|сейчас|щас|теперь)\s+){0,3}"
@@ -88,8 +90,8 @@ async def guard(state: Turn, runtime: Runtime[Dependencies]) -> dict:
     if verdict.safe and not controlled:
         return {}
     if verdict.reason in ("unavailable", "unconfigured", "invalid_verdict", "invalid_confidence"):
-        return {"event": {"type": "error", "text": "Не удалось проверить обращение. Попробуйте отправить его ещё раз."}}
-    return {"event": message("Сформулируйте, пожалуйста, свой вопрос по услугам МОТИВ отдельным сообщением.")}
+        return {"event": {"type": "error", "text": GUARD_UNAVAILABLE, "transient": True}}
+    return {"event": {**message(GUARD_REPHRASE), "transient": True}}
 
 
 async def route_request(state: Turn, runtime: Runtime[Dependencies]) -> dict:
@@ -283,7 +285,13 @@ def history_text(turn: dict, token: str) -> str:
     return content if len(content) <= 1000 else f"{content[:650]}\n…\n{content[-347:]}"
 
 
+def is_guard_notice(role: str, content: str) -> bool:
+    return role == "assistant" and content in (GUARD_REPHRASE, GUARD_UNAVAILABLE)
+
+
 async def run(message_text: str, history: list[dict], deps: Dependencies) -> AsyncIterator[dict]:
+    # Старые клиенты могли сохранить уведомления проверки как реплики ассистента.
+    history = [turn for turn in history if not is_guard_notice(turn["role"], turn["content"])]
     dialogue = {
         "message": redact(message_text, deps.token),
         "history": [{"role": turn["role"], "content": content}

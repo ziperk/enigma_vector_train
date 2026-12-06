@@ -153,8 +153,22 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(choice=choice, score=score):
                 self.verdict = {"type": "choice", "choice": choice, "confidence": score}
                 self.calls.clear()
-                await self.chat()
+                event = (await self.chat())[-1]
+                self.assertTrue(event["transient"])
                 self.assertEqual(self.calls, [("POST", "/v1/systemone")])
+
+    async def test_old_guard_notices_are_removed_from_model_context(self):
+        history = [
+            {"role": "user", "content": "Не работает интернет."},
+            {"role": "assistant", "content": "Пробовали перезагрузить телефон?"},
+        ]
+        old_notices = [
+            {"role": "assistant", "content": "Сформулируйте, пожалуйста, свой вопрос по услугам МОТИВ отдельным сообщением."},
+            {"role": "assistant", "content": "Не удалось проверить обращение. Попробуйте отправить его ещё раз."},
+        ] * 8
+        await self.chat("Да", history=history + old_notices)
+        self.assertEqual(self.jev_requests[-1]["state"]["history"], history)
+        self.assertEqual(self.decisions[0]["dialogue"]["history"], history)
 
     async def test_short_follow_up_uses_context_and_keeps_jev_threshold(self):
         history = [

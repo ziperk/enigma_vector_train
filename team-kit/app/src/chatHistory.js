@@ -3,6 +3,13 @@ import { redactChatText } from './chatPrivacy';
 const MAX_USER_MESSAGES = 20;
 const MAX_HISTORY_LENGTH = 200;
 const MAX_TURN_LENGTH = 8000;
+const LEGACY_GUARD_NOTICES = new Set([
+  'Сформулируйте, пожалуйста, свой вопрос по услугам МОТИВ отдельным сообщением.',
+  'Не удалось проверить обращение. Попробуйте отправить его ещё раз.',
+]);
+
+export const isTransientMessage = (message) => message.transient === true
+  || (message.role === 'assistant' && typeof message.text === 'string' && LEGACY_GUARD_NOTICES.has(message.text.trim()));
 
 export const actionKey = (button) => {
   if (button.kind === 'handoff') return 'handoff';
@@ -24,7 +31,7 @@ export function buildRequestHistory(messages, secrets, { forHandoff = false } = 
   let userMessages = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
-    if (message.steps || (message.error && !message.agentReply) ||
+    if (message.steps || isTransientMessage(message) || (message.error && !message.agentReply) ||
         (message.role !== 'assistant' && message.role !== 'user')) continue;
     if (forHandoff && message.error) continue;
     const text = forHandoff && message.card?.collapsibleSources

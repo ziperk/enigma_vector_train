@@ -4,6 +4,7 @@
 // Токен абонента можно передать в адресе, как в WebView приложения: ?token=<access_token>
 
 import { redactChatText, redactStoredMessages } from './chatPrivacy';
+import { isTransientMessage } from './chatHistory';
 
 // Пустая строка — стенд на том же адресе, что и приложение (демо-сборка на стенде: /app/).
 const RAW_URL = process.env.REACT_APP_STAND_URL;
@@ -74,7 +75,8 @@ export function loadChat() {
     if (chat?.subscriber !== session.msisdn || !Array.isArray(chat.messages)) return null;
     const persona = chat.persona === 'operator' ? 'operator' : 'assistant';
     const usedActions = Array.isArray(chat.usedActions) ? chat.usedActions : persona === 'operator' ? ['handoff'] : [];
-    return { messages: redactStoredMessages(chat.messages, chatSecrets()), persona, usedActions };
+    const messages = redactStoredMessages(chat.messages, chatSecrets()).filter((message) => !isTransientMessage(message));
+    return { messages, persona, usedActions };
   } catch {
     return null;
   }
@@ -83,7 +85,7 @@ export function loadChat() {
 export function saveChat(messages, persona, usedActions) {
   if (!session?.msisdn) return;
   try {
-    const history = messages.filter((message) => !message.steps);
+    const history = messages.filter((message) => !message.steps && !isTransientMessage(message));
     if (history.length === 0 && usedActions.length === 0) window.sessionStorage.removeItem(CHAT_KEY);
     else window.sessionStorage.setItem(CHAT_KEY, JSON.stringify({
       subscriber: session.msisdn, messages: redactStoredMessages(history, chatSecrets()), persona, usedActions,
