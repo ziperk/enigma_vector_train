@@ -329,6 +329,33 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         events = await self.chat("Покажи список моих услуг")
         self.assertEqual(events[-1]["rows"], [{"label": "Опция", "value": "Подключена"}])
 
+    async def test_list_activatable_services_only_offers_allowed_inactive_services(self):
+        self.final = {"action": "list_activatable_services"}
+        self.profile["available_services"].extend([
+            {"id": 31, "name": "Пакет 5 ГБ", "is_active": False, "can_activate": True},
+            {"id": 32, "name": "Антиспам", "is_active": False, "can_activate": False},
+            {"id": 33, "name": "Роуминг", "is_active": True, "can_activate": True},
+        ])
+        card = (await self.chat("Какие услуги я могу подключить?"))[-1]
+        self.assertEqual(card["type"], "card")
+        self.assertEqual(card["title"], "Услуги, которые можно подключить")
+        self.assertEqual(card["rows"], [
+            {"label": "Пакет 3 ГБ", "value": "Можно подключить"},
+            {"label": "Пакет 5 ГБ", "value": "Можно подключить"},
+        ])
+        self.assertEqual([(button["kind"], button["action"], button["service_id"]) for button in card["buttons"]],
+                         [("service", "activate", 1740), ("service", "activate", 31)])
+        self.assertNotIn(("POST", "/services/check"), self.calls)
+        self.assertNotIn(("POST", "/services/confirm"), self.calls)
+
+    async def test_list_activatable_services_without_eligible_services(self):
+        self.final = {"action": "list_activatable_services"}
+        self.profile["available_services"][0]["can_activate"] = False
+        event = (await self.chat("Какие услуги можно подключить?"))[-1]
+        self.assertEqual(event["type"], "message")
+        self.assertIn("нет услуг, которые можно подключить", event["text"])
+        self.assertEqual(event["buttons"], [])
+
     async def test_list_deactivatable_services_only_offers_allowed_active_services(self):
         self.final = {"action": "list_deactivatable_services"}
         self.profile["available_services"].extend([

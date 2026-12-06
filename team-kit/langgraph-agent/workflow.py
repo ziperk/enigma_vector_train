@@ -182,25 +182,28 @@ def service_button(service: dict, operation: str) -> dict:
             "service_id": service["id"], "action": operation}
 
 
-def deactivatable_services(profile: Profile | None) -> dict:
+def services_for_operation(profile: Profile | None, operation: str) -> dict:
+    verb = "подключить" if operation == "activate" else "отключить"
     if profile is None:
-        return message("Не удалось получить профиль и проверить, какие услуги можно отключить.")
-    eligible = {service["id"]: service for service in profile.services if "deactivate" in service["operations"]}
+        return message(f"Не удалось получить профиль и проверить, какие услуги можно {verb}.")
+    eligible = {service["id"]: service for service in profile.services if operation in service["operations"]}
     if not eligible:
-        return message("По данным профиля у вас нет услуг, которые можно отключить самостоятельно.")
+        return message(f"По данным профиля у вас нет услуг, которые можно {verb} самостоятельно.")
     return {
         "type": "card",
-        "title": "Услуги, которые можно отключить",
-        "rows": [{"label": service["name"], "value": "Можно отключить"} for service in eligible.values()],
-        "buttons": [service_button(service, "deactivate") for service in eligible.values()],
+        "title": f"Услуги, которые можно {verb}",
+        "rows": [{"label": service["name"], "value": f"Можно {verb}"} for service in eligible.values()],
+        "buttons": [service_button(service, operation) for service in eligible.values()],
     }
 
 
 def build_event(result: Final, state: Turn, token: str) -> dict:
     if result.action == "list_connected_services":
         return connected_services(state["profile"])
+    if result.action == "list_activatable_services":
+        return services_for_operation(state["profile"], "activate")
     if result.action == "list_deactivatable_services":
-        return deactivatable_services(state["profile"])
+        return services_for_operation(state["profile"], "deactivate")
     profile = state["profile"] or Profile()
     text = reply_text(result.text, token)
     if result.action == "answer":
