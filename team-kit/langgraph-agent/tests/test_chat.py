@@ -280,6 +280,28 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         events = await self.chat("Покажи список моих услуг")
         self.assertEqual(events[-1]["rows"], [{"label": "Опция", "value": "Подключена"}])
 
+    async def test_list_deactivatable_services_only_offers_allowed_active_services(self):
+        self.final = {"action": "list_deactivatable_services"}
+        self.profile["available_services"].extend([
+            {"id": 31, "name": "Мелодия", "is_active": True, "can_deactivate": True},
+            {"id": 32, "name": "Переадресация", "is_active": True, "can_deactivate": True},
+            {"id": 33, "name": "Антиспам", "is_active": True, "can_deactivate": False},
+            {"id": 34, "name": "Подписка", "is_active": False, "can_deactivate": True},
+        ])
+        card = (await self.chat("Какие услуги я могу отключить?"))[-1]
+        self.assertEqual(card["type"], "card")
+        self.assertEqual([row["label"] for row in card["rows"]], ["Мелодия", "Переадресация"])
+        self.assertEqual([(button["kind"], button["action"], button["service_id"]) for button in card["buttons"]],
+                         [("service", "deactivate", 31), ("service", "deactivate", 32)])
+        self.assertNotIn(("POST", "/services/confirm"), self.calls)
+
+    async def test_list_deactivatable_services_without_eligible_services(self):
+        self.final = {"action": "list_deactivatable_services"}
+        event = (await self.chat("Какие услуги можно отключить?"))[-1]
+        self.assertEqual(event["type"], "message")
+        self.assertIn("нет услуг", event["text"])
+        self.assertEqual(event["buttons"], [])
+
     async def test_parallel_turns_reuse_the_profile_and_knowledge_in_same_session(self):
         first, second = await asyncio.gather(self.chat(), self.chat())
         self.assertEqual(first[-1], second[-1])

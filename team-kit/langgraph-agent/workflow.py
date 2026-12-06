@@ -179,9 +179,31 @@ def connected_services(profile: Profile | None) -> dict:
     return {"type": "card", "title": "Ваши подключённые услуги", "rows": rows}
 
 
+def service_button(service: dict, operation: str) -> dict:
+    verb = "Подключить" if operation == "activate" else "Отключить"
+    return {"kind": "service", "label": f"{verb} «{service['name']}»",
+            "service_id": service["id"], "action": operation}
+
+
+def deactivatable_services(profile: Profile | None) -> dict:
+    if profile is None:
+        return message("Не удалось получить профиль и проверить, какие услуги можно отключить.")
+    eligible = {service["id"]: service for service in profile.services if "deactivate" in service["operations"]}
+    if not eligible:
+        return message("По данным профиля у вас нет услуг, которые можно отключить самостоятельно.")
+    return {
+        "type": "card",
+        "title": "Услуги, которые можно отключить",
+        "rows": [{"label": service["name"], "value": "Можно отключить"} for service in eligible.values()],
+        "buttons": [service_button(service, "deactivate") for service in eligible.values()],
+    }
+
+
 def build_event(result: Final, state: Turn, token: str) -> dict:
     if result.action == "list_connected_services":
         return connected_services(state["profile"])
+    if result.action == "list_deactivatable_services":
+        return deactivatable_services(state["profile"])
     profile = state["profile"] or Profile()
     text = reply_text(result.text, token)
     if result.action == "answer":
@@ -206,11 +228,7 @@ def build_event(result: Final, state: Turn, token: str) -> dict:
                 if service["id"] == result.service_id and result.operation in service["operations"]]
     if len(eligible) != 1:
         return message("В профиле не удалось подтвердить, что это действие доступно. Уточните название услуги.")
-    verb = "Подключить" if result.operation == "activate" else "Отключить"
-    return message("Откройте условия услуги перед подтверждением.", {
-        "kind": "service", "label": f"{verb} «{eligible[0]['name']}»",
-        "service_id": result.service_id, "action": result.operation,
-    })
+    return message("Откройте условия услуги перед подтверждением.", service_button(eligible[0], result.operation))
 
 
 async def finish(state: Turn, runtime: Runtime[Dependencies]) -> dict:
