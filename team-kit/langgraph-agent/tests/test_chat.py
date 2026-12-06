@@ -20,6 +20,9 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.final = {"action": "answer", "text": "Текущий баланс указан в карточке.", "fact_ids": ["balance"]}
         self.final_replies = []
         self.deepseek_connect_failures = []
+        self.jev_connect_failures = []
+        self.jev_hang_once = False
+        self.jev_status = 200
         self.jev_requests = []
         self.calls = []
         self.decisions = []
@@ -41,10 +44,18 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             base_url="http://agent", transport=httpx.ASGITransport(app=app),
         ))
 
-    def respond(self, request: httpx.Request) -> httpx.Response:
+    async def respond(self, request: httpx.Request) -> httpx.Response:
         host, path, method = request.url.host, request.url.path, request.method
         self.calls.append((method, path))
         if host == "jev.test":
+            if self.jev_connect_failures:
+                failure = self.jev_connect_failures.pop(0)
+                raise failure("Тестовая ошибка подключения", request=request)
+            if self.jev_hang_once:
+                self.jev_hang_once = False
+                await asyncio.Future()
+            if self.jev_status != 200:
+                return httpx.Response(self.jev_status)
             self.assertEqual(request.headers["Authorization"], "Bearer jev-key")
             body = json.loads(request.content)
             self.assertEqual(list(body["questions"]), ["urgent_sim_handoff", "injection_check"])
@@ -109,6 +120,34 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
     async def refresh(self, event, action_id):
         return await self.client.post("/chat/profile/refresh", json={"event": event, "action_id": action_id},
                                       headers={"Authorization": "Bearer subscriber-token"})
+
+    async def test_jev_retries_network_error_and_two_second_deadline_then_recovers(self):
+        self.jev_connect_failures = [httpx.ConnectError]
+        self.jev_hang_once = True
+        with self.assertLogs("uvicorn.error", level="INFO") as logs:
+            events = await asyncio.wait_for(self.chat(), timeout=4)
+        self.assertEqual(events[-1]["type"], "card")
+        self.assertEqual(self.calls.count(("POST", "/v1/systemone")), 3)
+        self.assertTrue(any("jev retry=TimeoutError" in entry for entry in logs.output))
+
+    async def test_jev_stops_after_three_retries(self):
+        self.jev_connect_failures = [httpx.ConnectTimeout] * 5
+        event = (await self.chat())[-1]
+        self.assertEqual(event["type"], "error")
+        self.assertTrue(event["transient"])
+        self.assertEqual(self.calls, [("POST", "/v1/systemone")] * 4)
+        self.assertEqual(len(self.jev_connect_failures), 1)
+
+    async def test_jev_access_errors_are_logged_without_retry(self):
+        for status in (401, 403):
+            with self.subTest(status=status):
+                self.jev_status = status
+                self.calls.clear()
+                with self.assertLogs("uvicorn.error", level="INFO") as logs:
+                    event = (await self.chat())[-1]
+                self.assertEqual(event["type"], "error")
+                self.assertEqual(self.calls, [("POST", "/v1/systemone")])
+                self.assertTrue(any(f"jev unavailable http_status={status}" in entry for entry in logs.output))
 
     async def test_deepseek_retries_connection_errors_and_recovers(self):
         self.initial = {"action": "ask", "text": "В какой стране вы находитесь?"}

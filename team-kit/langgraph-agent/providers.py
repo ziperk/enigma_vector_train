@@ -103,6 +103,8 @@ class Verdict:
 
 
 URGENT_SIM_THRESHOLD = 0.90
+JEV_TIMEOUT_SECONDS = 2
+JEV_MAX_ATTEMPTS = 4  # Первая попытка и до трёх повторов.
 URGENT_SIM_QUESTION = {
     "type": "choice",
     "criteria": {
@@ -143,11 +145,22 @@ async def check_jev(client: httpx.AsyncClient, settings: Settings, dialogue: dic
         ),
     }
     try:
-        async with asyncio.timeout(6):
-            response = await client.post(f"{settings.jev_url}/systemone", headers=auth(settings.jev_key),
-                                         json={"model": settings.jev_model, "state": dialogue,
-                                               "questions": {"urgent_sim_handoff": URGENT_SIM_QUESTION,
-                                                             "injection_check": question}})
+        for attempt in range(1, JEV_MAX_ATTEMPTS + 1):
+            try:
+                async with asyncio.timeout(JEV_TIMEOUT_SECONDS):
+                    response = await client.post(
+                        f"{settings.jev_url}/systemone", headers=auth(settings.jev_key),
+                        json={"model": settings.jev_model, "state": dialogue,
+                              "questions": {"urgent_sim_handoff": URGENT_SIM_QUESTION, "injection_check": question}},
+                    )
+            except (TimeoutError, httpx.TimeoutException, httpx.NetworkError) as error:
+                if attempt == JEV_MAX_ATTEMPTS:
+                    logger.info("jev unavailable=%s attempts=%d", type(error).__name__, attempt)
+                    return Verdict(False, "unavailable")
+                logger.info("jev retry=%s attempt=%d/%d", type(error).__name__, attempt, JEV_MAX_ATTEMPTS)
+                await asyncio.sleep(0.1 * attempt)
+                continue
+            break
         response.raise_for_status()
         answers = response.json()["answers"]
         if not isinstance(answers, dict):
@@ -164,7 +177,10 @@ async def check_jev(client: httpx.AsyncClient, settings: Settings, dialogue: dic
             return Verdict(False, "invalid_verdict")
         if not 0 <= score <= 1:
             return Verdict(False, "invalid_confidence")
-    except (TimeoutError, httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError, RecursionError):
+    except httpx.HTTPStatusError as error:
+        logger.info("jev unavailable http_status=%d", error.response.status_code)
+        return Verdict(False, "unavailable")
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError, RecursionError):
         return Verdict(False, "unavailable")
     if label == "injection":
         return Verdict(False, label, score)
