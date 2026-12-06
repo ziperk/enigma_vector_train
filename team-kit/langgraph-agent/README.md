@@ -6,6 +6,8 @@
 docker compose --env-file team-kit/.env -f team-kit/langgraph-agent/compose.yml up -d --build
 ```
 
+API можно изучить в [Swagger UI](http://localhost:8001/docs) или скачать его [схему OpenAPI](http://localhost:8001/openapi.json).
+
 Для стенда нужны `STAND_URL`, `CLIENT_ID` и `CLIENT_SECRET`. Для моделей задайте `JEV_BASE_URL` (включая `/v1`), `JEV_API_KEY` и `DEEPSEEK_API_KEY`. По умолчанию используются `jev-latest` и `deepseek-flash`. Порог Jev задаёт `JEV_SAFE_THRESHOLD`, по умолчанию `0.85`. При смене `LANGGRAPH_AGENT_PORT` браузерный адрес API подстроится под новый порт. Для отдельного внешнего адреса задайте `LANGGRAPH_AGENT_PUBLIC_URL` с путём `/chat`.
 
 ```mermaid

@@ -6,9 +6,10 @@ from contextlib import aclosing, asynccontextmanager
 from typing import Annotated, Literal
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException, Request, Security
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, ConfigDict, Field
 
 from cache import StandCache
@@ -56,14 +57,58 @@ async def lifespan(app: FastAPI):
         yield
 
 
-app = FastAPI(title="МОТИВ · LangGraph", lifespan=lifespan)
+app = FastAPI(
+    title="МОТИВ · API ассистента",
+    description=(
+        "API чата поддержки МОТИВ. Принимает сообщения абонента, возвращает ответы и карточки "
+        "и передаёт обращения оператору.\n\n"
+        "**Авторизация.** Нажмите **Authorize** и введите `Bearer <токен абонента>` "
+        "из авторизованной сессии приложения.\n\n"
+        "**Ответ чата.** `POST /chat` возвращает поток `text/event-stream`. "
+        "Клиент показывает события `status` по мере поступления и завершает ожидание после итогового события."
+    ),
+    openapi_tags=[
+        {"name": "Чат", "description": "Сообщения абонента, поток ответов и подсказки."},
+        {"name": "Профиль", "description": "Обновление данных после подтверждённого действия."},
+        {"name": "Оператор", "description": "Регистрация обращения и получение номера заявки."},
+        {"name": "Состояние", "description": "Проверка доступности API."},
+    ],
+    swagger_ui_parameters={"docExpansion": "list", "filter": True, "displayRequestDuration": True},
+    lifespan=lifespan,
+)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
+authorization_header = APIKeyHeader(
+    name="Authorization", scheme_name="Токен абонента",
+    description="Значение заголовка в формате `Bearer <токен абонента>`.", auto_error=False,
+)
+Authorization = Annotated[str | None, Security(authorization_header)]
+LOGIN_REQUIRED = {"description": "Требуется заново войти в приложение."}
 
-@app.post("/chat")
-async def chat(body: ChatIn, request: Request, authorization: str = Header("")):
+
+@app.post(
+    "/chat", tags=["Чат"], summary="Отправить сообщение", response_class=StreamingResponse,
+    description=(
+        "Передайте текущую реплику и предыдущие сообщения в хронологическом порядке. "
+        "В потоке могут прийти промежуточные события `status` и итоговое событие "
+        "`message`, `card`, `handoff` или `error`. "
+        "При проблеме с токеном чат может вернуть итоговое событие `error` внутри потока HTTP 200."
+    ),
+    responses={200: {
+        "description": "Поток событий SSE. Каждое событие передаётся строкой data и пустой строкой.",
+        "content": {"text/event-stream": {"schema": {"type": "string"}, "example": (
+            'data: {"type":"status","label":"Смотрю профиль абонента…"}\n\n'
+            'data: {"type":"card","title":"Данные по вашему запросу",'
+            '"text":"Ваш баланс указан ниже.","rows":[{"label":"Баланс","value":"640,00 ₽"}]}\n\n'
+        )}},
+    }},
+)
+async def chat(
+    body: Annotated[ChatIn, Body(examples=[{"message": "Сколько денег у меня на счёте?", "history": []}])],
+    request: Request, authorization: Authorization,
+):
     async def stream():
-        token = bearer(authorization)
+        token = bearer(authorization or "")
         if token is None:
             yield sse(LOGIN)
             return
@@ -81,9 +126,20 @@ def sse(event: dict) -> str:
     return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
 
-@app.post("/chat/profile/refresh")
-async def refresh_profile(body: ProfileRefreshIn, request: Request, authorization: str = Header("")):
-    token = bearer(authorization)
+@app.post(
+    "/chat/profile/refresh", tags=["Профиль"], summary="Обновить кэш профиля",
+    description="Приложение вызывает маршрут после подтверждения услуги или оплаты на стенде.",
+    responses={
+        200: {"description": "Профиль обновлён.", "content": {"application/json": {"example": {"ok": True}}}},
+        401: LOGIN_REQUIRED,
+        503: {"description": "Профиль временно недоступен."},
+    },
+)
+async def refresh_profile(
+    body: Annotated[ProfileRefreshIn, Body(examples=[{"event": "service_confirmed", "action_id": "пример-id"}])],
+    request: Request, authorization: Authorization,
+):
+    token = bearer(authorization or "")
     if token is None:
         raise HTTPException(401, LOGIN["text"])
     try:
@@ -119,9 +175,24 @@ def handoff_summary(summary: str, history: list[Turn], token: str) -> str:
     return summary[:1200] + heading + "\n".join(reversed(recent))
 
 
-@app.post("/chat/handoff")
-async def handoff(body: HandoffIn, request: Request, authorization: str = Header("")):
-    token = bearer(authorization)
+@app.post(
+    "/chat/handoff", tags=["Оператор"], summary="Передать обращение оператору",
+    description="Отправляет резюме и последние реплики на стенд. Успешный вызов создаёт заявку.",
+    responses={
+        200: {"description": "Обращение принято.", "content": {"application/json": {"example": {"ticket_id": "пример-id"}}}},
+        401: LOGIN_REQUIRED,
+        502: {"description": "Стенд не подтвердил передачу обращения."},
+        503: {"description": "Стенд не настроен."},
+    },
+)
+async def handoff(
+    body: Annotated[HandoffIn, Body(examples=[{
+        "summary": "Абонент просит помочь с настройкой связи.",
+        "question": "Можете позвать оператора?", "checked": ["Профиль"], "history": [],
+    }])],
+    request: Request, authorization: Authorization,
+):
+    token = bearer(authorization or "")
     if token is None:
         raise HTTPException(401, LOGIN["text"])
     url = request.app.state.settings.stand_url
@@ -143,11 +214,17 @@ async def handoff(body: HandoffIn, request: Request, authorization: str = Header
     return JSONResponse(data, status_code=response.status_code)
 
 
-@app.post("/chat/proactive")
+@app.post(
+    "/chat/proactive", tags=["Чат"], summary="Проверить наличие подсказки",
+    description="Интерфейс вызывает этот маршрут при открытии приложения. Сейчас ответ всегда `null`.",
+)
 async def proactive():
     return None
 
 
-@app.get("/health")
+@app.get(
+    "/health", tags=["Состояние"], summary="Проверить доступность API",
+    responses={200: {"description": "API отвечает.", "content": {"application/json": {"example": {"ok": True}}}}},
+)
 async def health():
     return {"ok": True}
