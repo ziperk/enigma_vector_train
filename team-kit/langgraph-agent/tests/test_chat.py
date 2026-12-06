@@ -23,6 +23,8 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.prompts = []
         self.profile_status = 200
         self.kb_status = 200
+        self.kb_queries = []
+        self.empty_kb_queries = set()
         self.profile = {
             "owner": {"full_name": "Закрытое Имя", "personal_account": "9876543210"},
             "billing": {"balance": [{"sum": "75.50"}, {"sum": "-0.25"}]},
@@ -75,11 +77,14 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"ticket_id": "test-ticket"})
         self.assertEqual(path, "/kb/search")
         self.assertEqual(method, "GET")
-        self.assertEqual(request.url.params["q"], self.initial["query"])
+        query = request.url.params["q"]
+        self.kb_queries.append(query)
         self.assertEqual(request.url.params["limit"], "5")
         self.assertEqual(request.content, b"")
         if self.kb_status != 200:
             return httpx.Response(self.kb_status)
+        if query in self.empty_kb_queries:
+            return httpx.Response(200, json={"results": []})
         return httpx.Response(200, json={"results": [
             {"title": f"Проверка баланса {i}", "text": "Проверка баланса доступна в личном кабинете."}
             for i in range(6)
@@ -103,8 +108,21 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual(events[-1]["rows"], [{"label": "Баланс", "value": "75,25 ₽"}])
         self.assertEqual(len(self.decisions[-1]["knowledge"]), 5)
+        self.assertEqual(self.kb_queries, [self.initial["query"]])
         self.assertNotIn("Закрытое Имя", str(self.decisions))
         self.assertNotIn("9876543210", str(self.decisions))
+
+    async def test_tariff_search_uses_profile_name_and_retries_empty_results(self):
+        query = "дополнительные пакеты интернета"
+        self.initial.update(query=query, use_tariff=True)
+        self.profile["billing"]["tariff"] = {"tariffPlan": {"name": "Тестовый тариф"}}
+        personalized = f"{query} Тестовый тариф"
+        self.empty_kb_queries.add(personalized)
+
+        events = await self.chat("Какие пакеты доступны на моём тарифе?")
+
+        self.assertEqual(self.kb_queries, [personalized, query])
+        self.assertEqual(events[-1]["type"], "card")
 
     async def test_injection_and_unconfirmed_safe_are_blocked(self):
         for choice, score in (("injection", 0.99), ("safe", 0.84), ("safe", True), ("unknown", 1.0)):
@@ -113,6 +131,25 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
                 self.calls.clear()
                 await self.chat()
                 self.assertEqual(self.calls, [("POST", "/v1/systemone")])
+
+    async def test_search_uses_only_confirmed_regional_restriction(self):
+        query = "не работает мобильный интернет"
+        self.initial.update(query=query, use_regional_restriction=True)
+        for restriction in (True, False, None):
+            with self.subTest(restriction=restriction):
+                app.state.cache = StandCache()
+                self.profile["regional_restriction"] = restriction
+                self.kb_queries.clear()
+                events = await self.chat("Почему у меня не работает мобильный интернет?")
+                expected = f"{query} Белые списки" if restriction else query
+                self.assertEqual(self.kb_queries, [expected])
+                cards = [event for event in events if event.get("title") == "Белые списки: доступные сервисы"]
+                self.assertEqual(len(cards), 1 if restriction else 0)
+                if restriction:
+                    self.assertEqual(events[-2]["rows"][0]["label"], "Баланс")
+                    self.assertTrue(all(button["kind"] == "link" for button in cards[0]["buttons"]))
+                    self.assertIn("https://2gis.ru/", [button["url"] for button in cards[0]["buttons"]])
+                    self.assertEqual(cards[0]["buttons"][-1]["url"], "https://whitelist.motivtelecom.ru/")
 
     async def test_failed_kb_still_allows_profile_answer(self):
         self.kb_status = 503
@@ -161,11 +198,13 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         events = await self.chat()
         self.assertNotIn("follow_up", events[-1])
 
-    async def test_model_can_ask_for_missing_detail_without_a_lookup(self):
+    async def test_clarification_can_show_white_list_without_knowledge_search(self):
         self.initial = {"action": "ask", "text": "В какой стране вы будете пользоваться связью?"}
+        self.profile["regional_restriction"] = True
         events = await self.chat("Будет ли у меня роуминг?")
-        self.assertEqual(self.calls, [("POST", "/v1/systemone"), ("POST", "/chat/completions")])
-        self.assertEqual(events[-1]["text"], self.initial["text"])
+        self.assertEqual(self.calls, [("POST", "/v1/systemone"), ("POST", "/chat/completions"), ("GET", "/profile")])
+        self.assertEqual(events[-2]["text"], self.initial["text"])
+        self.assertEqual(events[-1]["title"], "Белые списки: доступные сервисы")
 
     async def test_service_button_requires_permission_from_profile(self):
         self.final = {"action": "offer_service", "service_id": 1740, "operation": "activate"}

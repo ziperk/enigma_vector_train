@@ -22,6 +22,7 @@ class LoginRequired(Exception):
 class Profile:
     facts: dict = field(default_factory=dict)
     services: list[dict] = field(default_factory=list)
+    regional_restriction: bool | None = None
 
 
 def mapping(value: object) -> dict:
@@ -52,7 +53,8 @@ def rubles(value: Decimal) -> str:
 
 
 def project_profile(raw: dict, token: str) -> Profile:
-    profile = Profile()
+    restriction = raw.get("regional_restriction")
+    profile = Profile(regional_restriction=restriction if isinstance(restriction, bool) else None)
     facts = profile.facts
 
     def add(key: str, label: str, value: str):
@@ -73,9 +75,9 @@ def project_profile(raw: dict, token: str) -> Profile:
         add("subscription_fee", "Абонплата", rubles(fee))
     if roaming.get("status_id") in (3, "3"):
         add("subscription_due", "Статус абонплаты", "Абонплата не списана")
-    if type(raw.get("regional_restriction")) is bool:
+    if profile.regional_restriction is not None:
         add("regional_restriction", "Региональные ограничения",
-            "Действуют" if raw["regional_restriction"] else "В профиле отсутствуют")
+            "Действуют" if profile.regional_restriction else "В профиле отсутствуют")
 
     balances = billing.get("balance")
     if isinstance(balances, list) and 0 < len(balances) <= 100:
@@ -157,6 +159,7 @@ async def get_profile(client: httpx.AsyncClient, url: str, authorization: str, t
         return None
     try:
         async with asyncio.timeout(6):
+            logger.info("stand request method=GET path=/profile params={}")
             response = await client.get(f"{url}/profile", headers={"Authorization": authorization})
             return project_profile(read_data(response), token)
     except (TimeoutError, httpx.HTTPError, httpx.InvalidURL, ValueError, RecursionError) as error:
@@ -172,6 +175,7 @@ async def search_knowledge(client: httpx.AsyncClient, url: str, authorization: s
     params = {"q": query, "limit": KB_LIMIT}
     try:
         async with asyncio.timeout(6):
+            logger.info("stand request method=GET path=/kb/search q=%r limit=%d", query, KB_LIMIT)
             response = await client.get(f"{url}/kb/search", headers=headers, params=params)
         raw = read_data(response)
         if not isinstance(raw.get("results"), list):
