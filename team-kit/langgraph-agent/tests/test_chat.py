@@ -302,6 +302,21 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         events = await self.chat()
         self.assertNotIn("follow_up", events[-1])
 
+    async def test_answer_without_explanation_is_retried(self):
+        for fields in ({}, {"text": "  "}):
+            with self.subTest(fields=fields):
+                self.calls.clear()
+                self.final_replies = [{"action": "answer", "fact_ids": ["balance"], **fields}]
+                card = (await self.chat())[-1]
+                self.assertEqual(self.calls.count(("POST", "/chat/completions")), 3)
+                self.assertEqual(card["text"], self.final["text"])
+
+    async def test_card_keeps_an_explanation_when_model_text_contains_an_unsupported_number(self):
+        self.final["text"] = "На вашем счёте около 75 ₽."
+        card = (await self.chat())[-1]
+        self.assertEqual(card["text"], "Подробности по вашему номеру указаны в карточке.")
+        self.assertEqual(card["rows"], [{"label": "Баланс", "value": "75,25 ₽"}])
+
     async def test_clarification_does_not_read_profile_or_append_white_list(self):
         self.initial = {"action": "ask", "text": "В какой стране вы будете пользоваться связью?"}
         self.profile["regional_restriction"] = True
@@ -380,6 +395,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.final = {"action": "list_connected_services"}
         self.profile["available_services"].append({"id": 31, "name": "Опция", "is_active": True})
         events = await self.chat("Покажи список моих услуг")
+        self.assertTrue(events[-1]["text"])
         self.assertEqual(events[-1]["rows"], [{"label": "Опция", "value": "Подключена"}])
 
     async def test_list_activatable_services_only_offers_allowed_inactive_services(self):
@@ -392,6 +408,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         card = (await self.chat("Какие услуги я могу подключить?"))[-1]
         self.assertEqual(card["type"], "card")
         self.assertEqual(card["title"], "Услуги, которые можно подключить")
+        self.assertTrue(card["text"])
         self.assertEqual(card["rows"], [
             {"label": "Пакет 3 ГБ", "value": "Можно подключить"},
             {"label": "Пакет 5 ГБ", "value": "Можно подключить"},

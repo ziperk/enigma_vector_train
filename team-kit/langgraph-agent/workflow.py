@@ -160,6 +160,9 @@ def grounded_answer(result: Final, profile: Profile, sources: dict, text: str, f
                         for value in NUMBER.findall(f"{row['label']} {row['value']}")}
     if any(value.replace(",", ".") not in evidence_numbers for value in NUMBER.findall(text)):
         text = ""
+    if not text:
+        text = ("Подробности по вашему номеру указаны в карточке." if facts
+                else "Информация по вашему вопросу есть в справке МОТИВ.")
     title = "Данные по вашему запросу" if facts else "Справка МОТИВ"
     event = {"type": "card", "title": title, "text": text, "rows": facts}
     if excerpts:
@@ -175,7 +178,8 @@ def connected_services(profile: Profile | None) -> dict:
     rows = [fact for key, fact in profile.facts.items() if key.startswith("connected_")]
     if not rows:
         return message("В профиле нет данных о подключённых услугах.")
-    return {"type": "card", "title": "Ваши подключённые услуги", "rows": rows}
+    return {"type": "card", "title": "Ваши подключённые услуги",
+            "text": "Статус каждой услуги указан рядом с её названием.", "rows": rows}
 
 
 def service_button(service: dict, operation: str) -> dict:
@@ -194,6 +198,7 @@ def services_for_operation(profile: Profile | None, operation: str) -> dict:
     return {
         "type": "card",
         "title": f"Услуги, которые можно {verb}",
+        "text": "Выберите услугу, чтобы посмотреть условия перед подтверждением.",
         "rows": [{"label": service["name"], "value": f"Можно {verb}"} for service in eligible.values()],
         "buttons": [service_button(service, operation) for service in eligible.values()],
     }

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Literal, TypeVar
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from settings import Settings
 
@@ -37,7 +37,8 @@ reply — только для приветствия, завершения ра�
 FINAL_PROMPT = """
 answer: укажи хотя бы один подтверждающий факт из профиля или фрагмент базы знаний.
 Выбирай только факты и фрагменты, которые помогают ответить на вопрос. Для инструкций опирайся на статьи.
-Даты и суммы покажет сервер. Добавляй уточнение только если ответ абонента меняет следующий шаг.
+Для answer всегда заполняй text коротким пояснением по вопросу абонента. Даты и суммы покажет сервер.
+Добавляй уточнение только если ответ абонента меняет следующий шаг.
 list_connected_services: покажи весь список подключённых услуг по профилю.
 list_activatable_services: выбери, если абонент спрашивает, какие услуги он может подключить.
 Сервер покажет варианты из профиля. Для подключения конкретной названной услуги используй offer_service.
@@ -69,6 +70,11 @@ class Initial(Decision):
 
 
 class Final(Decision):
+    model_config = ConfigDict(json_schema_extra={
+        "if": {"properties": {"action": {"const": "answer"}}},
+        "then": {"required": ["text"], "properties": {"text": {"minLength": 1}}},
+    })
+
     action: Literal["answer", "list_connected_services", "list_activatable_services", "list_deactivatable_services",
                     "search_knowledge", "ask", "offer_operator", "offer_service", "offer_topup"]
     fact_ids: list[str] = Field(default_factory=list, max_length=8,
@@ -82,6 +88,12 @@ class Final(Decision):
     operation: Literal["activate", "deactivate"] | None = Field(
         default=None, description="Для offer_service: операция из списка разрешённых для выбранной услуги.",
     )
+
+    @model_validator(mode="after")
+    def require_answer_text(self) -> "Final":
+        if self.action == "answer" and not self.text:
+            raise ValueError("Для действия answer требуется непустое поле text.")
+        return self
 
 
 DecisionType = TypeVar("DecisionType", Initial, Final)
