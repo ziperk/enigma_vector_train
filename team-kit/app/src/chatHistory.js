@@ -13,7 +13,9 @@ export const isTransientMessage = (message) => message.transient === true
 
 export const actionKey = (button) => {
   if (button.kind === 'handoff') return 'handoff';
-  if (button.kind === 'service') return `service:${Number(button.service_id)}`;
+  if (button.kind === 'service' && ['activate', 'deactivate'].includes(button.action)) {
+    return `service:${Number(button.service_id)}:${button.action}`;
+  }
   return null;
 };
 

@@ -204,8 +204,8 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
   };
 
   const onServiceConfirm = async (queryId, code, action) => {
-    const key = actionKey(sheet);
-    if (sessionSignal.aborted || !reserveAction(key)) return null;
+    const key = actionKey({ ...sheet, action });
+    if (!key || sessionSignal.aborted || !reserveAction(key)) return null;
     try {
       const result = await confirmService(queryId, code);
       if (sessionSignal.aborted) return null;
@@ -214,6 +214,14 @@ export default function ChatScreen({ active, seed, onConsumeSeed, onBack, onProf
         profile.available_services?.find((item) => Number(item.id) === Number(sheet.service_id))?.is_active
       ).catch(() => undefined);
       const verified = active === (action === 'activate');
+      if (!sessionSignal.aborted && (result.ok === true || verified)) {
+        const opposite = action === 'activate' ? 'deactivate' : 'activate';
+        const oppositeKey = actionKey({ ...sheet, action: opposite });
+        if (actionsRef.current.delete(oppositeKey)) {
+          const next = [...actionsRef.current];
+          setChat((prev) => ({ ...prev, usedActions: next }));
+        }
+      }
       return sessionSignal.aborted ? null : { ...result, verified };
     } catch (error) {
       if (sessionSignal.aborted) return null;

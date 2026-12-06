@@ -40,8 +40,10 @@ export default function ServiceSheet({ button, onConfirm, onDone, onClose }) {
   const verb = action === 'deactivate' ? 'Отключить' : 'Подключить';
   const deactivating = action === 'deactivate';
   const canDeactivate = item?.is_active === true && item?.can_deactivate === true;
+  const canActivate = item?.is_active === false && item?.can_activate === true;
   const requiresReason = deactivating && canDeactivate;
-  const canSend = Boolean(item && (!deactivating || (canDeactivate && reason)));
+  const allowed = deactivating ? canDeactivate : action === 'activate' && canActivate;
+  const canSend = allowed && (!requiresReason || Boolean(reason));
 
   const send = async () => {
     if (pending.current || !canSend || step !== 'confirm') return;
@@ -105,8 +107,8 @@ export default function ServiceSheet({ button, onConfirm, onDone, onClose }) {
                     </select>
                   </label>
                 )}
-                {deactivating && !canDeactivate
-                  ? <div className="sheet-note">Эту услугу сейчас нельзя отключить самостоятельно.</div>
+                {!allowed
+                  ? <div className="sheet-note">Эту услугу сейчас нельзя {verb.toLowerCase()} самостоятельно.</div>
                   : <div className="sheet-note">Мы отправим SMS с кодом подтверждения на ваш номер.</div>}
               </>
             )}

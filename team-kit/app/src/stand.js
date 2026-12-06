@@ -74,7 +74,10 @@ export function loadChat() {
     const chat = JSON.parse(window.sessionStorage.getItem(CHAT_KEY));
     if (chat?.subscriber !== session.msisdn || !Array.isArray(chat.messages)) return null;
     const persona = chat.persona === 'operator' ? 'operator' : 'assistant';
-    const usedActions = Array.isArray(chat.usedActions) ? chat.usedActions : persona === 'operator' ? ['handoff'] : [];
+    // У старых ключей услуг нет направления. Доступность проверит актуальный профиль.
+    const usedActions = Array.isArray(chat.usedActions)
+      ? chat.usedActions.filter((key) => typeof key === 'string' && !/^service:[^:]+$/.test(key))
+      : persona === 'operator' ? ['handoff'] : [];
     const messages = redactStoredMessages(chat.messages, chatSecrets()).filter((message) => !isTransientMessage(message));
     return { messages, persona, usedActions };
   } catch {

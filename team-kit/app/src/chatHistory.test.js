@@ -218,6 +218,56 @@ test.each([false, true])('deactivation checks the profile after SMS confirmation
   }
 });
 
+test('allows reversing a confirmed service action and blocks repeating it', async () => {
+  let active = true;
+  const service = () => ({
+    id: 81, name: 'Кино', is_active: active, can_activate: true, can_deactivate: true,
+  });
+  stand.getProfile.mockImplementation(async () => ({ available_services: [service()] }));
+  const checkService = jest.spyOn(stand, 'checkService').mockResolvedValue({ query_id: 'ticket' });
+  const confirmService = jest.spyOn(stand, 'confirmService').mockImplementation(async () => {
+    active = !active;
+    return { ok: true, message: 'Услуга обновлена.' };
+  });
+  runAgent.mockReturnValueOnce([{
+    type: 'message', text: 'Управление услугой',
+    buttons: [
+      { kind: 'service', label: 'Подключить Кино', service_id: 81, action: 'activate' },
+      { kind: 'service', label: 'Отключить Кино', service_id: 81, action: 'deactivate' },
+    ],
+  }]);
+
+  await click(question);
+  const [activate, deactivate] = document.querySelectorAll('.msg-actions-row button');
+  for (const [action, button, opposite] of [
+    ['deactivate', deactivate, activate],
+    ['activate', activate, deactivate],
+    ['deactivate', deactivate, activate],
+  ]) {
+    expect(button.disabled).toBe(false);
+    await click(button.textContent);
+    if (action === 'deactivate') {
+      await act(async () => {
+        const select = document.querySelector('.sheet select');
+        select.value = 'unused';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    }
+    await click(action === 'activate' ? 'Подключить' : 'Отключить');
+    await act(async () => {
+      const input = document.querySelector('.code-input');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '123456');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click('Подтвердить');
+    expect(button.disabled).toBe(true);
+    expect(opposite.disabled).toBe(false);
+    expect(JSON.parse(sessionStorage.getItem('motiv_chat_history')).usedActions).toEqual([`service:81:${action}`]);
+  }
+  expect(checkService.mock.calls).toEqual([[81, 'deactivate'], [81, 'activate'], [81, 'deactivate']]);
+  expect(confirmService).toHaveBeenCalledTimes(3);
+});
+
 test.each(['paid', 'expired'])('checks the exact payment without creating another link (%s)', async (status) => {
   const createLink = jest.spyOn(stand, 'createPaymentLink').mockResolvedValue({
     payment_id: 'p-100', amount_rub: 100, url: 'https://example.test/pay',
