@@ -19,6 +19,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.initial = {"action": "get_profile", "query": "проверка баланса Мотив"}
         self.final = {"action": "answer", "text": "Текущий баланс указан в карточке.", "fact_ids": ["balance"]}
         self.final_replies = []
+        self.deepseek_connect_failures = []
         self.jev_requests = []
         self.calls = []
         self.decisions = []
@@ -53,6 +54,9 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
                 "urgent_sim_handoff": self.urgent_verdict, "injection_check": self.verdict,
             }})
         if host == "deepseek.test":
+            if self.deepseek_connect_failures:
+                failure = self.deepseek_connect_failures.pop(0)
+                raise failure("Тестовая ошибка подключения", request=request)
             self.assertEqual(request.headers["Authorization"], "Bearer deepseek-key")
             body = json.loads(request.content)
             self.assertNotIn("subscriber-token", str(body))
@@ -105,6 +109,20 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
     async def refresh(self, event, action_id):
         return await self.client.post("/chat/profile/refresh", json={"event": event, "action_id": action_id},
                                       headers={"Authorization": "Bearer subscriber-token"})
+
+    async def test_deepseek_retries_connection_errors_and_recovers(self):
+        self.initial = {"action": "ask", "text": "В какой стране вы находитесь?"}
+        self.deepseek_connect_failures = [httpx.ConnectError, httpx.ConnectTimeout]
+        events = await self.chat("Как работает роуминг?")
+        self.assertEqual(events[-1]["text"], self.initial["text"])
+        self.assertEqual(self.calls.count(("POST", "/chat/completions")), 3)
+
+    async def test_deepseek_stops_after_three_failed_connections(self):
+        self.deepseek_connect_failures = [httpx.ConnectError] * 4
+        events = await self.chat()
+        self.assertEqual(events[-1]["type"], "error")
+        self.assertEqual(self.calls.count(("POST", "/chat/completions")), 3)
+        self.assertEqual(len(self.deepseek_connect_failures), 1)
 
     async def test_profile_then_kb_then_action(self):
         events = await self.chat()

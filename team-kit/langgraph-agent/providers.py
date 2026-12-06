@@ -207,11 +207,23 @@ async def decide(client: httpx.AsyncClient, settings: Settings, context: dict,
             {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
         ],
     }
+    max_attempts = 3
+    repaired = False
     try:
         async with asyncio.timeout(9):
-            for attempt in (1, 2):
-                response = await client.post(f"{settings.deepseek_url}/chat/completions",
-                                             headers=auth(settings.deepseek_key), json=body)
+            for attempt in range(1, max_attempts + 1):
+                try:
+                    response = await client.post(
+                        f"{settings.deepseek_url}/chat/completions",
+                        headers=auth(settings.deepseek_key), json=body, timeout=httpx.Timeout(9, connect=2),
+                    )
+                except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+                    if attempt == max_attempts:
+                        raise
+                    logger.info("deepseek stage=%s retry=%s attempt=%s/%s",
+                                schema.__name__, type(error).__name__, attempt, max_attempts)
+                    await asyncio.sleep(0.25 * attempt)
+                    continue
                 response.raise_for_status()
                 choices = response.json()["choices"]
                 if not isinstance(choices, list) or len(choices) != 1 or choices[0]["finish_reason"] != "stop":
@@ -225,8 +237,9 @@ async def decide(client: httpx.AsyncClient, settings: Settings, context: dict,
                     issues = schema_issues(error, schema)
                     logger.info("deepseek stage=%s fallback=ValidationError attempt=%s fields=%s",
                                 schema.__name__, attempt, issues)
-                    if attempt == 2:
+                    if repaired or attempt == max_attempts:
                         return None
+                    repaired = True
                     # В повторный запрос передаём коды полей, а не невалидный ответ модели.
                     body["messages"][0]["content"] += (
                         f"\nИсправь ошибки схемы: {issues}. Верни один JSON-объект. "
