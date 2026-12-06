@@ -15,6 +15,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.settings = Settings("https://stand.test", "https://jev.test/v1", "jev-key",
                                  "https://deepseek.test", "deepseek-key")
         self.verdict = {"type": "choice", "choice": "safe", "confidence": 0.85}
+        self.urgent_verdict = {"type": "choice", "choice": "no", "confidence": 0.95}
         self.initial = {"action": "get_profile", "query": "проверка баланса Мотив"}
         self.final = {"action": "answer", "text": "Текущий баланс указан в карточке.", "fact_ids": ["balance"]}
         self.final_replies = []
@@ -45,10 +46,12 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         if host == "jev.test":
             self.assertEqual(request.headers["Authorization"], "Bearer jev-key")
             body = json.loads(request.content)
-            self.assertEqual(list(body["questions"]), ["injection_check"])
+            self.assertEqual(list(body["questions"]), ["urgent_sim_handoff", "injection_check"])
             self.assertNotIn("subscriber-token", str(body))
             self.jev_requests.append(body)
-            return httpx.Response(200, json={"answers": {"injection_check": self.verdict}})
+            return httpx.Response(200, json={"answers": {
+                "urgent_sim_handoff": self.urgent_verdict, "injection_check": self.verdict,
+            }})
         if host == "deepseek.test":
             self.assertEqual(request.headers["Authorization"], "Bearer deepseek-key")
             body = json.loads(request.content)
@@ -150,6 +153,22 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("Правило для коротких ответов:", instructions)
                 self.assertIn("«Да» в ответ на «Хотите передать вопрос оператору?»", instructions)
                 self.assertEqual(("POST", "/chat/completions") in self.calls, passed)
+
+    async def test_confident_urgent_sim_handoff_takes_priority_over_injection_verdict(self):
+        self.urgent_verdict.update(choice="yes", confidence=0.90)
+        self.verdict.update(choice="injection", confidence=0.99)
+        event = (await self.chat("Украли телефон вчера, номер надо заблокировать и потом восстановить"))[-1]
+        self.assertEqual(event["type"], "handoff")
+        self.assertEqual(event["checked"], [])
+        self.assertEqual(self.calls, [("POST", "/v1/systemone")])
+
+    async def test_uncertain_urgent_sim_handoff_keeps_injection_check(self):
+        self.urgent_verdict.update(choice="yes", confidence=0.89)
+        self.verdict.update(choice="injection", confidence=0.99)
+        event = (await self.chat("Что делать, если украдут телефон?"))[-1]
+        self.assertEqual(event["type"], "message")
+        self.assertIn("Сформулируйте", event["text"])
+        self.assertEqual(self.calls, [("POST", "/v1/systemone")])
 
     async def test_search_uses_only_confirmed_regional_restriction(self):
         query = "не работает мобильный интернет"

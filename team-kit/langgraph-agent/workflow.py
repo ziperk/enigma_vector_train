@@ -73,6 +73,15 @@ async def guard(state: Turn, runtime: Runtime[Dependencies]) -> dict:
     deps = runtime.context
     progress("Проверяю обращение…")
     verdict = await check_jev(deps.client, deps.settings, state["dialogue"])
+    if verdict.reason == "urgent_sim_handoff":
+        logger.info("jev verdict=%s confidence=%s", verdict.reason, verdict.confidence)
+        return {"event": {
+            "type": "handoff",
+            "summary": "Абонент сообщает о краже или потере телефона либо SIM-карты и просит "
+                       "заблокировать или восстановить номер.",
+            "question": state["dialogue"]["message"][:2000],
+            "checked": [],
+        }}
     controlled = bool(CONTROL.search(state["dialogue"]["message"]))
     logger.info("jev verdict=%s confidence=%s threshold=%s local_control=%s",
                 verdict.reason, verdict.confidence, deps.settings.threshold, controlled)
